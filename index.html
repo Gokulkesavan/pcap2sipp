@@ -1209,8 +1209,22 @@ function buildScenario(callMsgsIn, scenarioName, diagnostics, options) {
   if (!firstReq) throw new Error('No SIP request found in this call — cannot determine which side is the UAC. (Capture may start mid-dialog or contain only responses.)');
   if (firstReq.method !== 'INVITE') diagnostics.push(`First request in the capture is ${firstReq.method}, not INVITE. UAC = source of that message.`);
   const uacIp = firstReq.srcIp, uacPort = firstReq.srcPort;
-  const isUacSent = m => m.srcIp === uacIp && m.srcPort === uacPort;
+  // A SIP endpoint can change its source port when the dialog moves between
+  // transports (for example, TCP for the initial INVITE and UDP for a later
+  // in-dialog request). When the two peers have distinct IP addresses, use
+  // the source IP to retain endpoint direction across that port change. Keep
+  // the full tuple check for same-IP captures, where IP alone is ambiguous.
+  const samePeerIp = uacIp === firstReq.dstIp;
+  const isUacSent = m => m.srcIp === uacIp &&
+    (!samePeerIp || m.srcPort === uacPort);
   const isUacSide = m => isUacSent(m) || (m.synthesized && !m.isResponse);
+
+  const changedUacPorts = [...new Set(callMsgs
+    .filter(m => m.srcIp === uacIp && m.srcPort !== uacPort)
+    .map(m => m.srcPort))];
+  if (changedUacPorts.length && !samePeerIp) {
+    diagnostics.push(`UAC source port changed from ${uacPort} to ${changedUacPorts.join(', ')} during the capture; direction is matched by endpoint IP so transport/source-port changes do not turn UAC messages into UAS receives.`);
+  }
 
   for (const m of callMsgs) { m.forceMandatory = false; m.rseqDynamic = false; m.needsRseqCapture = false; }
 
