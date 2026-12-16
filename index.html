@@ -1034,31 +1034,52 @@ function detectPreconditionFlow(callMsgs, diagnostics) {
 }
 
 function enforceMandatoryRecv(callMsgs, isUacSent, diagnostics) {
+  // SIPp validates each receive-only block independently: every block that
+  // gates a subsequent <send> must contain at least one mandatory <recv>.
+  // Synthesized responses are still receives; only synthesized requests are
+  // sends. Do not skip every synthesized message here, or a synthesized
+  // response can be omitted from the validation of the receive block.
+  const isUacSend = m => !m.isResponse &&
+    (isUacSent(m) || m.synthesized);
+
   let lastSendIdx = -1;
   for (let i = 0; i < callMsgs.length; i++) {
     const m = callMsgs[i];
-    if (!(isUacSent(m) || (m.synthesized && !m.isResponse))) continue;
+    if (!isUacSend(m)) continue;
+
     let lastOptionalRecvIdx = -1;
     let lastNon100ProvisionalIdx = -1;
     let hasMandatoryRecv = false;
+
     for (let j = lastSendIdx + 1; j < i; j++) {
       const p = callMsgs[j];
-      if (isUacSent(p) || p.synthesized) continue;
-      const code = parseInt(p.statusCode, 10);
-      const is1xx = p.isResponse && code >= 100 && code < 200;
-      if (is1xx) {
+      if (isUacSend(p)) continue;
+
+      // Any UAS-originated request or non-1xx response is already mandatory.
+      // Provisional responses are optional by default and need promotion only
+      // when this receive block would otherwise contain no mandatory receive.
+      if (!p.isResponse) {
+        hasMandatoryRecv = true;
+        continue;
+      }
+
+      const code = Number.parseInt(p.statusCode, 10);
+      if (code >= 100 && code < 200) {
         lastOptionalRecvIdx = j;
-        if (p.statusCode !== '100') lastNon100ProvisionalIdx = j;
+        if (code !== 100) lastNon100ProvisionalIdx = j;
       } else {
         hasMandatoryRecv = true;
       }
     }
+
     if (!hasMandatoryRecv) {
-      const promoteIdx = lastNon100ProvisionalIdx !== -1 ? lastNon100ProvisionalIdx : lastOptionalRecvIdx;
+      const promoteIdx = lastNon100ProvisionalIdx !== -1
+        ? lastNon100ProvisionalIdx
+        : lastOptionalRecvIdx;
       if (promoteIdx !== -1) {
         const promoted = callMsgs[promoteIdx];
         promoted.forceMandatory = true;
-        diagnostics.push(`Promoted ${promoted.statusCode} to mandatory: it is the last provisional before the next <send> ("${m.method}"), and SIPp rejects a scenario where a <send> is only gated by optional <recv> blocks. The scenario now requires the SBC to emit that provisional.`);
+        diagnostics.push(`Promoted ${promoted.statusCode} to mandatory: it is the last provisional before the next <send> ("${m.method}"), ensuring this receive block contains a mandatory <recv> as required by SIPp.`);
       }
     }
     lastSendIdx = i;
