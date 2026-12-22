@@ -1,0 +1,2776 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'self'; img-src data: blob:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<title>pcap → SIPp UAC scenario</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<header>
+  <div class="header-text">
+    <h1>pcap <span class="arrow">→</span> SIPp UAC scenario</h1>
+    <p>Converts a SIP capture, a plain-text SIP trace, or just an INVITE into a runnable SIPp UAC scenario — nothing uploaded. No TLS support.</p>
+  </div>
+  <button class="ghost small hidden" id="newFileBtn">Load another capture</button>
+  <button class="ghost small hidden" id="newPasteBtn">Paste SIP text</button>
+</header>
+
+<div class="stats-bar" id="statsBar"></div>
+
+<div class="call-bar" id="callBar">
+  <div class="call-cell call-id-cell hidden" id="callIdField">
+    <div class="call-label-row">
+      <span class="call-label" id="callIdLabel">CALL-ID</span>
+      <span class="call-count" id="callCount"></span>
+    </div>
+    <div class="call-filters hidden" id="callFilterBox">
+      <label><input type="checkbox" id="fltInvite" checked> INVITE <span class="cnt" id="cntInvite"></span></label>
+      <label><input type="checkbox" id="fltRegister"> REGISTER <span class="cnt" id="cntRegister"></span></label>
+      <input type="text" class="filter-input" id="callIdFilter" placeholder="Filter…" autocomplete="off" spellcheck="false">
+    </div>
+    <div class="call-value">
+      <select id="callIdSelect" class="select-input"></select>
+      <button type="button" class="icon-btn" id="copyCallIdBtn" title="Copy Call-ID" aria-label="Copy Call-ID"></button>
+    </div>
+    <div class="call-hint" id="callHint"></div>
+  </div>
+
+  <div class="call-cell flow-cell hidden" id="flowField">
+    <div class="call-label-row">
+      <span class="call-label">FLOW</span>
+    </div>
+    <div class="call-value">
+      <select id="flowSelect" class="select-input"></select>
+    </div>
+  </div>
+
+  <div class="call-cell scenario-cell">
+    <div class="call-label-row">
+      <span class="call-label">SCENARIO NAME</span>
+    </div>
+    <div class="call-value">
+      <input type="text" class="text-input" id="scenarioName" value="">
+    </div>
+  </div>
+
+  <div class="call-cell auto-cell hidden" id="autoField">
+    <div class="call-label-row">
+      <span class="call-label">AUTO-GENERATED RESPONSES</span>
+    </div>
+    <div class="call-value">
+      <select id="autoOutcome" class="select-input" aria-label="Expected response">
+        <option value="any" selected>Any response (branching)</option>
+        <option value="200">Exactly: 100 → 200 OK (no ringing)</option>
+        <option value="180-200">Exactly: 100 → 180 → 200 OK</option>
+        <option value="183-200">Exactly: 100 → 183 → 200 OK</option>
+        <option value="fail">Exactly: 100 → failure (3xx–6xx)…</option>
+      </select>
+      <select id="autoFailCode" class="select-input hidden" aria-label="Failure response code"></select>
+    </div>
+    <div class="auto-row">
+      <label class="checkbox"><input type="checkbox" id="autoBye" checked> Send BYE after answer</label>
+      <label class="auto-hold">after <input type="number" id="autoHold" class="text-input num-input" value="1000" min="0" max="60000" step="100"> ms</label>
+    </div>
+  </div>
+
+  <div class="call-cell options-cell" id="optionsCell">
+    <div class="call-label-row">
+      <span class="call-label">OPTIONS</span>
+    </div>
+    <div class="call-value call-value-stack">
+      <label class="checkbox"><input type="checkbox" id="preserveTiming"> Preserve timing</label>
+      <label class="checkbox"><input type="checkbox" id="synthesizePrack"> Synthesize PRACK</label>
+    </div>
+  </div>
+</div>
+
+<main>
+  <div class="dropzone-wrap" id="dropzoneWrap">
+   <div class="dz-column">
+    <div class="dropzone" id="dropzone" role="button" tabindex="0" aria-label="Drop a capture file or click to browse">
+      <div class="dz-icon-wrap">
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+          <polyline points="17 8 12 3 7 8"/>
+          <line x1="12" y1="3" x2="12" y2="15"/>
+        </svg>
+      </div>
+      <h3 class="dz-title">Drop your capture</h3>
+      <p class="dz-subtitle"><code>.pcap</code> · <code>.pcapng</code> · <code>.txt</code> (SIP text) · click to browse</p>
+      <input type="file" id="fileInput" accept=".pcap,.pcapng,.txt,.log,.sip,text/plain">
+    </div>
+    <button type="button" class="ghost small" id="pasteToggleBtn">Or paste SIP text…</button>
+    <div class="paste-panel hidden" id="pastePanel">
+      <textarea id="pasteInput" class="paste-input" spellcheck="false" autocomplete="off" placeholder="Paste SIP messages here.&#10;&#10;• A full flow (INVITE, 100, 180, 200, ACK, …) → converted as-is.&#10;• Just an INVITE → the responses are generated for you."></textarea>
+      <div class="paste-actions">
+        <button type="button" class="primary small" id="pasteGoBtn">Generate scenario</button>
+        <span class="paste-hint">Messages are found by their request / status line; log prefixes between messages are ignored.</span>
+      </div>
+    </div>
+   </div>
+  </div>
+
+  <div class="error" id="errorBox"></div>
+
+  <div class="workspace" id="workspace">
+    <div class="panel notes-panel">
+      <div class="panel-head">
+        <h2 class="panel-title">Generation notes</h2>
+      </div>
+      <div class="notes-content">
+        <ul id="diagList" class="notes-list"></ul>
+        <div id="diagEmpty" class="notes-empty">
+          <div class="notes-empty-icon">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <polyline points="20 6 9 17 4 12"/>
+            </svg>
+          </div>
+          <p class="notes-empty-title">Clean capture</p>
+          <p class="notes-empty-sub">No warnings or notes</p>
+        </div>
+      </div>
+    </div>
+
+    <div class="panel ladder-panel">
+      <div class="panel-head">
+        <h2 class="panel-title">Ladder</h2>
+      </div>
+      <div class="ladder-container" id="ladderContainer"></div>
+    </div>
+
+    <div class="panel xml-panel">
+      <div class="xml-toolbar">
+        <button class="primary" id="downloadBtn">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+          Download scenario.xml
+        </button>
+        <button class="ghost" id="copyBtn">Copy</button>
+        <span class="toolbar-spacer"></span>
+        <span class="toolbar-label">Transport</span>
+        <div class="segmented">
+          <label><input type="radio" name="transportOverride" value="" checked><span>Captured</span></label>
+          <label><input type="radio" name="transportOverride" value="UDP"><span>UDP</span></label>
+          <label><input type="radio" name="transportOverride" value="TCP"><span>TCP</span></label>
+        </div>
+        <input type="text" class="xml-filter" id="xmlFilter" placeholder="Filter…">
+        <span class="xml-match-count" id="xmlMatchCount"></span>
+      </div>
+      <pre id="xmlOut"></pre>
+      <div class="run-cmd">
+        <h3>Run against SBC</h3>
+        <pre id="runCmd">—</pre>
+        <div class="actions">
+          <button class="small ghost" id="copyRunBtn">Copy command</button>
+          <button class="small ghost" id="downloadRunBtn">Download run.sh</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <details class="rules">
+    <summary>What gets templated vs. kept literal</summary>
+    <ul>
+      <li><code>Call-ID</code> → <code>[call_id]</code>; UAC <code>Contact</code> host:port → <code>[local_ip]:[local_port]</code>. Compact header names (<code>i:</code>, <code>v:</code>, <code>f:</code>, <code>t:</code>, <code>m:</code>, …) are recognized and rewritten to long form.</li>
+      <li>UAC <code>From</code> tag → original tag text + <code>-[call_number]</code> (unique per run, keeps the original tag recognizable).</li>
+      <li>UAC <code>Via</code> → transport (<code>UDP</code>/<code>TCP</code>) preserved from the capture, extra Via params (e.g. <code>rport</code>, <code>alias</code>) kept; branch → literal token reused identically across every UAC message that shared the same branch (required for CANCEL and ACK-to-non-2xx).</li>
+      <li>To-tag on <code>CANCEL</code> → omitted. To-tag on <code>ACK</code> → <code>[peer_tag_param]</code>, which SIPp expands to <code>;tag=&lt;value&gt;</code> or empty string as appropriate.</li>
+      <li>ACK-to-2xx vs ACK-to-non-2xx is decided <strong>per transaction</strong>, matched by CSeq.</li>
+      <li>Re-INVITE (any UAC INVITE after the first, matched by incremented CSeq in the same Call-ID) is emitted as an in-dialog <code>&lt;send&gt;</code> with the SIPp <code>[routes]</code> pseudo-header, its own branch, and an annotation in the XML.</li>
+      <li>RFC 3312 precondition flows are detected when a <code>183</code> carries <code>Require: 100rel</code>, an <code>RSeq</code> header, and SDP with <code>a=curr:qos</code>/<code>a=des:qos</code>/<code>a=conf:qos</code>. A missing PRACK is <strong>a warning by default</strong>. Tick <em>Synthesize PRACK</em> to opt in to generating one (and its 200 OK) from the 183's <code>RSeq</code> and the INVITE's <code>CSeq</code>; every synthesized message is annotated in the XML.</li>
+      <li>Retransmitted messages are suppressed (duplicate method+CSeq+branch for requests; status+CSeq+RSeq+To-tag for responses).</li>
+      <li>Non-triggering 1xx provisional responses are emitted as <code>optional="true"</code> whenever a mandatory <code>&lt;recv&gt;</code> (such as a reliable <code>183</code> capturing <code>RSeq</code> or a final response) follows before the next UAC send.</li>
+      <li>Once <code>Record-Route</code> is seen on a ≥180 response, subsequent in-dialog UAC sends include the SIPp <code>[routes]</code> pseudo-header (except CANCEL and ACK-to-non-2xx).</li>
+      <li>SDP <code>o=</code>/<code>c=</code> IP → <code>[media_ip]</code>; <code>m=</code> ports → <code>[media_port]</code> / <code>[media_port_N]</code> (port <code>0</code> preserved); default <code>a=rtcp:&lt;port+1&gt;</code> omitted (RFC 3605) since SIPp does not evaluate <code>+1</code> inline.</li>
+      <li>If the capture is truncated at an INVITE final response, an ACK is synthesized.</li>
+      <li>IPv4 and IPv6 fragments are reassembled before SIP parsing; truncated messages (Content-Length &gt; captured body) are flagged in Generation notes.</li>
+      <li>Timing preservation (optional, off by default) prepends a <code>&lt;pause milliseconds="N"/&gt;</code> before each message whose delta to its predecessor was ≥ 5 ms. Capped at 5000 ms per pause.</li>
+    </ul>
+  </details>
+
+  <details class="rules">
+    <summary>Plain-text input &amp; INVITE-only mode</summary>
+    <ul>
+      <li><strong>Plain text.</strong> Any <code>.txt</code> / <code>.log</code> / <code>.sip</code> file (or pasted text) containing SIP messages is accepted. A message starts at a request line (<code>INVITE sip:… SIP/2.0</code>) or status line (<code>SIP/2.0 183 …</code>) and ends at the next one, at the end of its SDP, or when its <code>Content-Length</code> is satisfied. Text between messages is ignored. From there on it goes through exactly the same conversion as a pcap.</li>
+      <li><strong>No network layer.</strong> UAC = topmost <code>Via</code> sent-by; UAS = first <code>Route</code>, else the Request-URI host (default port 5060). Direction comes from the From tag: the sender of the first request is the UAC; a request with a different From tag is UAS-originated; a response travels the opposite way to the request it answers. Message order is file order.</li>
+      <li><strong>INVITE only.</strong> If the text holds no responses at all, the responses are generated: pick <em>Any response</em> (a branching scenario: optional <code>100</code>/<code>18x</code>, then <code>200</code> → ACK → BYE, or any <code>3xx–6xx</code> → ACK) or a fixed outcome such as <code>180 → 200</code> or <code>100 → 486</code>.</li>
+      <li>Generated ACK / BYE use the INVITE's Request-URI, no Record-Route is assumed, and 401 / 407 are not retried with credentials. Auto-generated messages are marked in the XML comments and dashed in the ladder.</li>
+    </ul>
+  </details>
+</main>
+
+<div class="drawer" id="msgDrawer">
+  <div class="drawer-backdrop" id="drawerBackdrop"></div>
+  <div class="drawer-content">
+    <button class="drawer-close" id="drawerClose" title="Close (Esc)">×</button>
+    <h2 id="drawerTitle"></h2>
+    <div class="drawer-sub" id="drawerSub"></div>
+    <div id="drawerBody"></div>
+  </div>
+</div>
+
+<script>
+'use strict';
+
+const COMPACT_HEADERS = {
+  'i': 'call-id', 'v': 'via', 'f': 'from', 't': 'to', 'm': 'contact',
+  'l': 'content-length', 'c': 'content-type', 'k': 'supported',
+  'o': 'event', 'r': 'refer-to', 'b': 'referred-by', 's': 'subject',
+  'u': 'allow-events', 'e': 'content-encoding', 'x': 'session-expires',
+  'a': 'accept-contact', 'j': 'reject-contact', 'd': 'request-disposition',
+  'y': 'identity', 'n': 'identity-info'
+};
+function canonHeader(name) {
+  const l = String(name).toLowerCase();
+  return COMPACT_HEADERS[l] || l;
+}
+
+function parseCaptureFile(buf) {
+  if (buf.byteLength >= 32) {
+    const probe = new Uint8Array(buf, 0, Math.min(256, buf.byteLength));
+    let text = '', printable = 0;
+    for (const b of probe) {
+      if (b === 9 || b === 10 || b === 13) { text += ' '; printable++; }
+      else if (b >= 32 && b < 127) { text += String.fromCharCode(b); printable++; }
+      else text += ' ';
+    }
+    if (printable / probe.length > 0.9 &&
+        /(?:No\.\s+Time\s+Source|Frame\s+\d+:\s+Packet|Ethernet II|Internet Protocol Version)/.test(text)) {
+      throw new Error('This file is a Wireshark text dissection (plain-text export), not a binary capture. In Wireshark choose File → Export Specified Packets… → save as .pcap or .pcapng, then try again.');
+    }
+  }
+  const dv = new DataView(buf);
+  const magic = dv.getUint32(0, false);
+  if (magic === 0xa1b2c3d4 || magic === 0xd4c3b2a1 || magic === 0xa1b23c4d || magic === 0x4d3cb2a1) return parseClassicPcap(buf);
+  if (magic === 0x0a0d0d0a) return parsePcapng(buf);
+  throw new Error('Not a recognized pcap/pcapng file (bad magic number). Export the capture from Wireshark as File → Export Specified Packets… → .pcap or .pcapng, then try again.');
+}
+
+function parseClassicPcap(buf) {
+  const dv = new DataView(buf);
+  const magic = dv.getUint32(0, false);
+  const little = (magic === 0xd4c3b2a1 || magic === 0x4d3cb2a1);
+  const nanosec = (magic === 0xa1b23c4d || magic === 0x4d3cb2a1);
+  const linkType = dv.getUint32(20, little);
+  const packets = [];
+  let off = 24;
+  while (off + 16 <= buf.byteLength) {
+    const ts_sec = dv.getUint32(off, little);
+    const ts_frac = dv.getUint32(off + 4, little);
+    const incl_len = dv.getUint32(off + 8, little);
+    off += 16;
+    if (off + incl_len > buf.byteLength) break;
+    const data = new Uint8Array(buf, off, incl_len);
+    const ts = ts_sec + (nanosec ? ts_frac / 1e9 : ts_frac / 1e6);
+    packets.push({ ts, linkType, data });
+    off += incl_len;
+  }
+  return packets;
+}
+
+function parsePcapng(buf) {
+  const dv = new DataView(buf);
+  const packets = [];
+  let off = 0;
+  let little = true;
+  const ifaces = [];
+  while (off + 12 <= buf.byteLength) {
+    const blockType = dv.getUint32(off, little);
+    if (blockType === 0x0a0d0d0a) {
+      const bom = dv.getUint32(off + 8, true);
+      little = (bom === 0x1a2b3c4d);
+      ifaces.length = 0;
+    }
+    const blockLenA = dv.getUint32(off + 4, little);
+    if (blockLenA < 12 || off + blockLenA > buf.byteLength) break;
+    if (blockType === 0x00000001) {
+      const linkType = dv.getUint16(off + 8, little);
+      let ticksPerSecond = 1e6;
+      let optOff = off + 16;
+      const optEnd = off + blockLenA - 4;
+      while (optOff + 4 <= optEnd) {
+        const optCode = dv.getUint16(optOff, little);
+        const optLen = dv.getUint16(optOff + 2, little);
+        if (optCode === 0) break;
+        const optValOff = optOff + 4;
+        if (optCode === 9 && optLen >= 1) {
+          const v = dv.getUint8(optValOff);
+          if (v & 0x80) ticksPerSecond = Math.pow(2, v & 0x7f);
+          else ticksPerSecond = Math.pow(10, v);
+        }
+        optOff += 4 + optLen + ((4 - (optLen % 4)) % 4);
+      }
+      ifaces.push({ linkType, ticksPerSecond });
+    } else if (blockType === 0x00000006) {
+      const ifaceId = dv.getUint32(off + 8, little);
+      const tsHigh = dv.getUint32(off + 12, little);
+      const tsLow = dv.getUint32(off + 16, little);
+      const capLen = dv.getUint32(off + 20, little);
+      const dataStart = off + 28;
+      if (dataStart + capLen <= buf.byteLength) {
+        const data = new Uint8Array(buf, dataStart, capLen);
+        const tsCombined = tsHigh * 4294967296 + tsLow;
+        const iface = ifaces[ifaceId] || { linkType: 1, ticksPerSecond: 1e6 };
+        packets.push({ ts: tsCombined / iface.ticksPerSecond, linkType: iface.linkType, data });
+      }
+    } else if (blockType === 0x00000003) {
+      const packetLen = dv.getUint32(off + 8, little);
+      const realDataStart = off + 12;
+      const realCapLen = Math.min(packetLen, blockLenA - 16);
+      if (realDataStart + realCapLen <= buf.byteLength) {
+        const data = new Uint8Array(buf, realDataStart, realCapLen);
+        const iface = ifaces[0] || { linkType: 1, ticksPerSecond: 1e6 };
+        packets.push({ ts: 0, linkType: iface.linkType, data });
+      }
+    }
+    off += blockLenA;
+  }
+  return packets;
+}
+
+function ipv4ToStr(dv, off) {
+  return `${dv.getUint8(off)}.${dv.getUint8(off + 1)}.${dv.getUint8(off + 2)}.${dv.getUint8(off + 3)}`;
+}
+function ipv6ToStr(dv, off) {
+  const parts = [];
+  for (let i = 0; i < 8; i++) parts.push(dv.getUint16(off + i * 2, false).toString(16));
+  return parts.join(':');
+}
+
+function reassembleIpv4Fragments(packets, diagnostics) {
+  const groups = new Map();
+  const fragmentedIndexes = new Set();
+
+  function locateFragment(pkt) {
+    const data = pkt.data;
+    const dv = new DataView(data.buffer, data.byteOffset, data.byteLength);
+    let off = 0, etherType = null;
+    if (pkt.linkType === 1) {
+      if (data.length < 14) return null;
+      etherType = dv.getUint16(12, false);
+      off = 14;
+      while (etherType === 0x8100 || etherType === 0x88a8 || etherType === 0x9100) {
+        if (off + 4 > data.length) return null;
+        etherType = dv.getUint16(off + 2, false);
+        off += 4;
+      }
+    } else if (pkt.linkType === 113) {
+      if (data.length < 16) return null;
+      etherType = dv.getUint16(14, false);
+      off = 16;
+    } else if (pkt.linkType === 101 || pkt.linkType === 12) {
+      if (!data.length) return null;
+      etherType = (dv.getUint8(0) >> 4) === 4 ? 0x0800 : null;
+    } else return null;
+
+    if (etherType !== 0x0800 || off + 20 > data.length) return null;
+    const ipOff = off;
+    const verIhl = dv.getUint8(ipOff);
+    if ((verIhl >> 4) !== 4) return null;
+    const ihl = (verIhl & 0x0f) * 4;
+    if (ihl < 20 || ipOff + ihl > data.length) return null;
+    const totalLen = dv.getUint16(ipOff + 2, false);
+    if (totalLen < ihl) return null;
+    const identification = dv.getUint16(ipOff + 4, false);
+    const flagsFrag = dv.getUint16(ipOff + 6, false);
+    const moreFragments = (flagsFrag & 0x2000) !== 0;
+    const fragmentOffset = (flagsFrag & 0x1fff) * 8;
+    if (!moreFragments && fragmentOffset === 0) return null;
+    const proto = dv.getUint8(ipOff + 9);
+    const src = ipv4ToStr(dv, ipOff + 12);
+    const dst = ipv4ToStr(dv, ipOff + 16);
+    const payloadOff = ipOff + ihl;
+    const payloadEnd = Math.min(data.length, ipOff + totalLen);
+    if (payloadEnd < payloadOff) return null;
+    const payload = data.slice(payloadOff, payloadEnd);
+    return {
+      key: `${src}|${dst}|${identification}|${proto}`,
+      ipOff, ihl, src, dst, proto, identification,
+      fragmentOffset, moreFragments, payload, pkt
+    };
+  }
+
+  packets.forEach((pkt, index) => {
+    const info = locateFragment(pkt);
+    if (!info) return;
+    fragmentedIndexes.add(index);
+    let group = groups.get(info.key);
+    if (!group) {
+      group = {
+        key: info.key, firstIndex: index, firstPkt: pkt,
+        ipOff: info.ipOff, ihl: info.ihl,
+        chunks: [], indexes: [], totalLength: null,
+        linkPrefix: null, ipHeader: null
+      };
+      groups.set(info.key, group);
+    }
+    group.firstIndex = Math.min(group.firstIndex, index);
+    if (index === group.firstIndex) group.firstPkt = pkt;
+    group.indexes.push(index);
+    group.chunks.push({ offset: info.fragmentOffset, bytes: info.payload });
+    if (info.fragmentOffset === 0) {
+      group.linkPrefix = pkt.data.slice(0, info.ipOff);
+      group.ipHeader = pkt.data.slice(info.ipOff, info.ipOff + info.ihl);
+      group.ihl = info.ihl;
+    }
+    if (!info.moreFragments) group.totalLength = info.fragmentOffset + info.payload.length;
+  });
+
+  if (!groups.size) return packets;
+
+  const replacementAt = new Map();
+  let rebuilt = 0, incomplete = 0;
+  for (const group of groups.values()) {
+    if (!group.ipHeader || group.totalLength == null ||
+        group.totalLength < 0 || group.totalLength > 65535 - group.ihl) {
+      incomplete++;
+      continue;
+    }
+    const payload = new Uint8Array(group.totalLength);
+    const covered = new Uint8Array(group.totalLength);
+    let coveredCount = 0;
+    for (const chunk of group.chunks) {
+      if (chunk.offset + chunk.bytes.length > group.totalLength) continue;
+      for (let j = 0; j < chunk.bytes.length; j++) {
+        const at = chunk.offset + j;
+        if (!covered[at]) { covered[at] = 1; coveredCount++; }
+        payload[at] = chunk.bytes[j];
+      }
+    }
+    if (coveredCount !== group.totalLength) { incomplete++; continue; }
+
+    const ipHeaderCopy = new Uint8Array(group.ipHeader);
+    const ipDv = new DataView(ipHeaderCopy.buffer);
+    const flagsFrag = ipDv.getUint16(6, false);
+    ipDv.setUint16(6, flagsFrag & ~0x2000 & ~0x1fff, false);
+    ipDv.setUint16(2, group.ihl + group.totalLength, false);
+    ipDv.setUint16(10, 0, false);
+    let sum = 0;
+    for (let i = 0; i < group.ihl; i += 2) sum += ipDv.getUint16(i, false);
+    while (sum >> 16) sum = (sum & 0xffff) + (sum >> 16);
+    ipDv.setUint16(10, ~sum & 0xffff, false);
+
+    const combined = new Uint8Array(group.linkPrefix.length + group.ihl + group.totalLength);
+    combined.set(group.linkPrefix, 0);
+    combined.set(ipHeaderCopy, group.linkPrefix.length);
+    combined.set(payload, group.linkPrefix.length + group.ihl);
+
+    replacementAt.set(group.firstIndex, {
+      ts: group.firstPkt.ts,
+      linkType: group.firstPkt.linkType,
+      data: combined
+    });
+    rebuilt++;
+  }
+
+  const result = [];
+  packets.forEach((pkt, index) => {
+    if (!fragmentedIndexes.has(index)) result.push(pkt);
+    else if (replacementAt.has(index)) result.push(replacementAt.get(index));
+  });
+  if (rebuilt) diagnostics.push("Reassembled " + rebuilt + " fragmented IPv4 datagram(s) before SIP parsing.");
+  if (incomplete) diagnostics.push("WARNING: " + incomplete + " fragmented IPv4 datagram(s) could not be fully reassembled; the SIP messages inside them were skipped because at least one fragment is missing (common when the capture snaplen is smaller than the MTU).");
+  return result;
+}
+
+function reassembleIpv6Fragments(packets, diagnostics) {
+  const groups = new Map();
+  const fragmentedIndexes = new Set();
+
+  function locateFragment(pkt) {
+    const data = pkt.data;
+    const dv = new DataView(data.buffer, data.byteOffset, data.byteLength);
+    let off = 0, etherType = null;
+    if (pkt.linkType === 1) {
+      if (data.length < 14) return null;
+      etherType = dv.getUint16(12, false);
+      off = 14;
+      while (etherType === 0x8100 || etherType === 0x88a8 || etherType === 0x9100) {
+        if (off + 4 > data.length) return null;
+        etherType = dv.getUint16(off + 2, false);
+        off += 4;
+      }
+    } else if (pkt.linkType === 113) {
+      if (data.length < 16) return null;
+      etherType = dv.getUint16(14, false);
+      off = 16;
+    } else if (pkt.linkType === 101 || pkt.linkType === 12) {
+      if (!data.length) return null;
+      etherType = (dv.getUint8(0) >> 4) === 6 ? 0x86dd : 0x0800;
+    } else return null;
+
+    if (etherType !== 0x86dd || off + 40 > data.length) return null;
+    const ipOff = off;
+    const ipEnd = Math.min(data.length, ipOff + 40 + dv.getUint16(ipOff + 4, false));
+    let next = dv.getUint8(ipOff + 6);
+    let cursor = ipOff + 40;
+    let previousNextOffset = ipOff + 6;
+    let guard = 0;
+
+    while (guard++ < 16 && cursor < ipEnd) {
+      if (next === 44) {
+        if (cursor + 8 > ipEnd) return null;
+        const fragmentNext = dv.getUint8(cursor);
+        const offsetFlags = dv.getUint16(cursor + 2, false);
+        const fragmentOffset = offsetFlags & 0xfff8;
+        const moreFragments = (offsetFlags & 1) !== 0;
+        const identification = dv.getUint32(cursor + 4, false);
+        const src = ipv6ToStr(dv, ipOff + 8);
+        const dst = ipv6ToStr(dv, ipOff + 24);
+        const key = pkt.linkType + "|" + src + "|" + dst + "|" + identification + "|" + fragmentNext;
+        return {
+          key, ipOff, fragmentHeaderOff: cursor, previousNextOffset,
+          fragmentNext, fragmentOffset, moreFragments, identification,
+          payload: data.slice(cursor + 8, ipEnd), pkt
+        };
+      }
+      if (next === 0 || next === 43 || next === 60 || next === 135 || next === 139 || next === 140) {
+        if (cursor + 2 > ipEnd) return null;
+        const extLen = (dv.getUint8(cursor + 1) + 1) * 8;
+        if (cursor + extLen > ipEnd) return null;
+        previousNextOffset = cursor;
+        next = dv.getUint8(cursor);
+        cursor += extLen;
+        continue;
+      }
+      if (next === 51) {
+        if (cursor + 2 > ipEnd) return null;
+        const extLen = (dv.getUint8(cursor + 1) + 2) * 4;
+        if (cursor + extLen > ipEnd) return null;
+        previousNextOffset = cursor;
+        next = dv.getUint8(cursor);
+        cursor += extLen;
+        continue;
+      }
+      return null;
+    }
+    return null;
+  }
+
+  packets.forEach((pkt, index) => {
+    const info = locateFragment(pkt);
+    if (!info) return;
+    fragmentedIndexes.add(index);
+    let group = groups.get(info.key);
+    if (!group) {
+      group = { key: info.key, firstIndex: index, firstPkt: pkt, prefix: null, ipOff: info.ipOff, chunks: [], indexes: [], totalLength: null };
+      groups.set(info.key, group);
+    }
+    group.firstIndex = Math.min(group.firstIndex, index);
+    if (index === group.firstIndex) group.firstPkt = pkt;
+    group.indexes.push(index);
+    group.chunks.push({ offset: info.fragmentOffset, bytes: info.payload });
+    if (info.fragmentOffset === 0) {
+      group.prefix = pkt.data.slice(0, info.fragmentHeaderOff);
+      group.prefix[info.previousNextOffset] = info.fragmentNext;
+      group.ipOff = info.ipOff;
+    }
+    if (!info.moreFragments) group.totalLength = info.fragmentOffset + info.payload.length;
+  });
+
+  if (!groups.size) return packets;
+
+  const replacementAt = new Map();
+  let rebuilt = 0, incomplete = 0;
+  for (const group of groups.values()) {
+    const total = group.totalLength;
+    if (!group.prefix || total == null || total < 0 || total > 65535) {
+      incomplete++;
+      continue;
+    }
+    const payload = new Uint8Array(total);
+    const covered = new Uint8Array(total);
+    let coveredCount = 0;
+    for (const chunk of group.chunks) {
+      if (chunk.offset + chunk.bytes.length > total) continue;
+      for (let j = 0; j < chunk.bytes.length; j++) {
+        const at = chunk.offset + j;
+        if (!covered[at]) { covered[at] = 1; coveredCount++; }
+        payload[at] = chunk.bytes[j];
+      }
+    }
+    if (coveredCount !== total) { incomplete++; continue; }
+
+    const combined = new Uint8Array(group.prefix.length + total);
+    combined.set(group.prefix, 0);
+    combined.set(payload, group.prefix.length);
+    const outDv = new DataView(combined.buffer);
+    const ipv6PayloadLength = combined.length - (group.ipOff + 40);
+    if (ipv6PayloadLength > 65535) { incomplete++; continue; }
+    outDv.setUint16(group.ipOff + 4, ipv6PayloadLength, false);
+    replacementAt.set(group.firstIndex, {
+      ts: group.firstPkt.ts,
+      linkType: group.firstPkt.linkType,
+      data: combined
+    });
+    rebuilt++;
+  }
+
+  const result = [];
+  packets.forEach((pkt, index) => {
+    if (!fragmentedIndexes.has(index)) result.push(pkt);
+    else if (replacementAt.has(index)) result.push(replacementAt.get(index));
+  });
+  if (rebuilt) diagnostics.push("Reassembled " + rebuilt + " fragmented IPv6 datagram(s) before SIP parsing.");
+  if (incomplete) diagnostics.push("WARNING: " + incomplete + " fragmented IPv6 datagram(s) could not be fully reassembled; missing or truncated fragments may contain SIP messages.");
+  return result;
+}
+
+function extractTransportPacket(pkt) {
+  const { linkType, data } = pkt;
+  const dv = new DataView(data.buffer, data.byteOffset, data.byteLength);
+  let off = 0;
+  let etherType = null;
+  if (linkType === 1) {
+    if (data.byteLength < 14) return null;
+    off = 12;
+    etherType = dv.getUint16(off, false);
+    off += 2;
+    while (etherType === 0x8100 || etherType === 0x88a8 || etherType === 0x9100) {
+      if (off + 4 > data.byteLength) return null;
+      etherType = dv.getUint16(off + 2, false);
+      off += 4;
+    }
+  } else if (linkType === 113) {
+    if (data.byteLength < 16) return null;
+    etherType = dv.getUint16(14, false);
+    off = 16;
+  } else if (linkType === 101 || linkType === 12) {
+    if (data.byteLength < 1) return null;
+    etherType = (dv.getUint8(0) >> 4) === 6 ? 0x86dd : 0x0800;
+    off = 0;
+  } else return null;
+
+  let proto, srcIp, dstIp, payloadOff, payloadLen;
+  if (etherType === 0x0800) {
+    if (off + 20 > data.byteLength) return null;
+    const verIhl = dv.getUint8(off);
+    if ((verIhl >> 4) !== 4) return null;
+    const ihl = (verIhl & 0x0f) * 4;
+    if (ihl < 20 || off + ihl > data.byteLength) return null;
+    proto = dv.getUint8(off + 9);
+    srcIp = ipv4ToStr(dv, off + 12);
+    dstIp = ipv4ToStr(dv, off + 16);
+    const flagsFrag = dv.getUint16(off + 6, false);
+    const moreFragments = (flagsFrag & 0x2000) !== 0;
+    const fragmentOffset = (flagsFrag & 0x1fff) * 8;
+    if (moreFragments || fragmentOffset !== 0) return null;
+    const totalLen = dv.getUint16(off + 2, false);
+    if (totalLen < ihl) return null;
+    payloadOff = off + ihl;
+    payloadLen = Math.min(totalLen - ihl, data.byteLength - payloadOff);
+  } else if (etherType === 0x86dd) {
+    if (off + 40 > data.byteLength) return null;
+    srcIp = ipv6ToStr(dv, off + 8);
+    dstIp = ipv6ToStr(dv, off + 24);
+    const ipEnd = Math.min(data.byteLength, off + 40 + dv.getUint16(off + 4, false));
+    proto = dv.getUint8(off + 6);
+    payloadOff = off + 40;
+    let extensionGuard = 0;
+    while (extensionGuard++ < 16 && payloadOff < ipEnd) {
+      if (proto === 0 || proto === 43 || proto === 60 || proto === 135 || proto === 139 || proto === 140) {
+        if (payloadOff + 2 > ipEnd) return null;
+        const extLen = (dv.getUint8(payloadOff + 1) + 1) * 8;
+        if (payloadOff + extLen > ipEnd) return null;
+        proto = dv.getUint8(payloadOff);
+        payloadOff += extLen;
+      } else if (proto === 51) {
+        if (payloadOff + 2 > ipEnd) return null;
+        const extLen = (dv.getUint8(payloadOff + 1) + 2) * 4;
+        if (payloadOff + extLen > ipEnd) return null;
+        proto = dv.getUint8(payloadOff);
+        payloadOff += extLen;
+      } else if (proto === 44) {
+        return null;
+      } else break;
+    }
+    payloadLen = Math.max(0, ipEnd - payloadOff);
+  } else return null;
+
+  if (proto === 17) {
+    if (payloadOff + 8 > data.byteLength) return null;
+    const srcPort = dv.getUint16(payloadOff, false);
+    const dstPort = dv.getUint16(payloadOff + 2, false);
+    const udpLen = dv.getUint16(payloadOff + 4, false);
+    const bodyOff = payloadOff + 8;
+    const availableLen = payloadLen == null ? data.byteLength - bodyOff : payloadLen - 8;
+    const bodyLen = Math.max(0, Math.min(udpLen - 8, availableLen, data.byteLength - bodyOff));
+    return { proto: 'UDP', srcIp, dstIp, srcPort, dstPort, seq: null, payload: data.subarray(bodyOff, bodyOff + bodyLen) };
+  } else if (proto === 6) {
+    if (payloadOff + 20 > data.byteLength) return null;
+    const srcPort = dv.getUint16(payloadOff, false);
+    const dstPort = dv.getUint16(payloadOff + 2, false);
+    const seq = dv.getUint32(payloadOff + 4, false);
+    const dataOffByte = dv.getUint8(payloadOff + 12);
+    const hdrLen = (dataOffByte >> 4) * 4;
+    if (hdrLen < 20 || payloadOff + hdrLen > data.byteLength) return null;
+    const bodyOff = payloadOff + hdrLen;
+    const availableLen = payloadLen == null ? data.byteLength - bodyOff : payloadLen - hdrLen;
+    const bodyLen = Math.max(0, Math.min(availableLen, data.byteLength - bodyOff));
+    const flags = dv.getUint8(payloadOff + 13);
+    return { proto: 'TCP', srcIp, dstIp, srcPort, dstPort, seq, flags, payload: data.subarray(bodyOff, bodyOff + bodyLen) };
+  }
+  return null;
+}
+
+const decoder = new TextDecoder('latin1');
+function bytesToStr(u8) { return decoder.decode(u8); }
+
+function looksLikeSip(u8) {
+  const s = bytesToStr(u8.subarray(0, Math.min(1024, u8.length)));
+  return /^SIP\/2\.0/.test(s) || /^[A-Z][A-Z0-9_.+-]* \S+ SIP\/2\.0\r?\n/.test(s);
+}
+
+const SIP_START_RE = /(?:SIP\/2\.0 \d{3}|[A-Z][A-Z0-9_.+-]* \S+ SIP\/2\.0\r?\n)/y;
+
+function splitSipMessages(streamBytes, opts) {
+  const stream = !!(opts && opts.stream);
+  const text = bytesToStr(streamBytes);
+  const n = text.length;
+  const msgs = [];
+  let pos = 0, skipped = 0, incomplete = null;
+  const startsAt = i => { SIP_START_RE.lastIndex = i; return SIP_START_RE.test(text); };
+  while (pos < n) {
+    if (stream) {
+      while (pos < n && (text.charCodeAt(pos) === 13 || text.charCodeAt(pos) === 10)) pos++;
+      if (pos >= n) break;
+      if (!startsAt(pos)) {
+        let next = -1;
+        for (let i = text.indexOf('\n', pos); i !== -1; i = text.indexOf('\n', i + 1)) {
+          if (startsAt(i + 1)) { next = i + 1; break; }
+        }
+        if (next === -1) { skipped += n - pos; break; }
+        skipped += next - pos;
+        pos = next;
+        continue;
+      }
+    }
+    const sepIdx = text.indexOf('\r\n\r\n', pos);
+    if (sepIdx === -1) { if (stream) incomplete = { offset: pos, missing: null }; break; }
+    let contentLength = 0;
+    for (const line of text.slice(pos, sepIdx).split('\r\n')) {
+      if (/^(content-length|l)\s*:/i.test(line)) {
+        const v = line.split(':')[1];
+        contentLength = parseInt((v || '0').trim(), 10) || 0;
+        break;
+      }
+    }
+    let msgEnd = sepIdx + 4 + contentLength;
+    if (msgEnd > n) {
+      if (stream) { incomplete = { offset: pos, missing: msgEnd - n }; break; }
+      msgEnd = n;
+    }
+    msgs.push({ bytes: streamBytes.subarray(pos, msgEnd), offset: pos });
+    pos = msgEnd;
+  }
+  return { msgs, skipped, incomplete };
+}
+
+function extractSipMessages(packets, diagnostics) {
+  packets = reassembleIpv4Fragments(packets, diagnostics);
+  packets = reassembleIpv6Fragments(packets, diagnostics);
+  const flows = new Map();
+  const conns = new Map();
+  for (const pkt of packets) {
+    const tp = extractTransportPacket(pkt);
+    if (!tp) continue;
+    let epoch = 0;
+    if (tp.proto === 'TCP') {
+      const tuple = `${tp.srcIp}|${tp.srcPort}|${tp.dstIp}|${tp.dstPort}`;
+      let st = conns.get(tuple);
+      if (!st) { st = { epoch: 0, hasData: false, synSeq: null }; conns.set(tuple, st); }
+      if (tp.flags & 0x02) {
+        const isn = tp.seq >>> 0;
+        if (st.synSeq !== null ? st.synSeq !== isn : st.hasData) { st.epoch++; st.hasData = false; }
+        st.synSeq = isn;
+      }
+      epoch = st.epoch;
+      if (tp.payload && tp.payload.length) st.hasData = true;
+    }
+    if (!tp.payload || tp.payload.length === 0) continue;
+    if (tp.proto === 'UDP' && !looksLikeSip(tp.payload)) continue;
+    const key = `${tp.srcIp}|${tp.srcPort}|${tp.dstIp}|${tp.dstPort}|${tp.proto}|${epoch}`;
+    if (!flows.has(key)) flows.set(key, { srcIp: tp.srcIp, srcPort: tp.srcPort, dstIp: tp.dstIp, dstPort: tp.dstPort, proto: tp.proto, epoch, pkts: [] });
+    flows.get(key).pkts.push({ ts: pkt.ts, seq: tp.seq, payload: tp.payload });
+  }
+  const out = [];
+  for (const flow of flows.values()) {
+    if (flow.proto === 'UDP') {
+      for (const p of flow.pkts) {
+        for (const m of splitSipMessages(p.payload).msgs) {
+          if (looksLikeSip(m.bytes)) out.push({ ts: p.ts, srcIp: flow.srcIp, srcPort: flow.srcPort, dstIp: flow.dstIp, dstPort: flow.dstPort, proto: flow.proto, raw: m.bytes });
+        }
+      }
+    } else {
+      const firstByTime = flow.pkts.slice().sort((a, b) => a.ts - b.ts)[0];
+      const baseSeq = firstByTime ? (firstByTime.seq >>> 0) : 0;
+      const seqOffset = p => ((p.seq >>> 0) - baseSeq) | 0;
+      const sorted = flow.pkts.slice().sort((a, b) => seqOffset(a) - seqOffset(b) || a.ts - b.ts);
+      const runs = [];
+      let run = null;
+      let droppedDup = 0, trimmedOverlap = 0, gapDetected = false;
+
+      for (const p of sorted) {
+        const start = seqOffset(p);
+        const bytes = p.payload;
+        if (!bytes || !bytes.length) continue;
+        const end = start + bytes.length;
+
+        if (!run) {
+          run = { start, end: start, chunks: [] };
+          runs.push(run);
+        }
+        if (start > run.end) {
+          gapDetected = true;
+          run = { start, end: start, chunks: [] };
+          runs.push(run);
+        }
+        if (end <= run.end) {
+          droppedDup++;
+          continue;
+        }
+        const overlap = Math.max(0, run.end - start);
+        if (overlap > 0) trimmedOverlap++;
+        const tail = bytes.subarray(overlap);
+        if (tail.length) {
+          run.chunks.push({ bytes: tail, ts: p.ts, start: run.end, end: run.end + tail.length });
+          run.end += tail.length;
+        }
+      }
+
+      const tag = `TCP flow ${flow.srcIp}:${flow.srcPort}→${flow.dstIp}:${flow.dstPort}${flow.epoch ? ` (connection #${flow.epoch + 1} on this 4-tuple)` : ''}`;
+      if (droppedDup > 0) diagnostics.push(`${tag}: ignored ${droppedDup} fully covered duplicate/overlap segment(s).`);
+      if (trimmedOverlap > 0) diagnostics.push(`${tag}: trimmed overlapping bytes in ${trimmedOverlap} segment(s).`);
+      if (gapDetected) diagnostics.push(`WARNING: ${tag}: sequence gap detected; parsing contiguous stream regions separately to avoid joining bytes across the gap.`);
+
+      for (const region of runs) {
+        if (!region.chunks.length) continue;
+        const totalLen = region.chunks.reduce((n, c) => n + c.bytes.length, 0);
+        const stream = new Uint8Array(totalLen);
+        const packetRanges = [];
+        let o = 0;
+        for (const c of region.chunks) {
+          stream.set(c.bytes, o);
+          packetRanges.push({ start: o, end: o + c.bytes.length, ts: c.ts });
+          o += c.bytes.length;
+        }
+        const tsAtOffset = off => {
+          for (const r of packetRanges) if (off >= r.start && off < r.end) return r.ts;
+          return packetRanges.length ? packetRanges[packetRanges.length - 1].ts : 0;
+        };
+        const res = splitSipMessages(stream, { stream: true });
+        for (const m of res.msgs) {
+          if (looksLikeSip(m.bytes)) {
+            out.push({
+              ts: tsAtOffset(m.offset),
+              srcIp: flow.srcIp, srcPort: flow.srcPort,
+              dstIp: flow.dstIp, dstPort: flow.dstPort,
+              proto: flow.proto, raw: m.bytes
+            });
+          }
+        }
+        if (res.msgs.length || res.incomplete) {
+          if (res.skipped > 0) diagnostics.push(`WARNING: ${tag}: discarded ${res.skipped} byte(s) that were not on a SIP message boundary (capture began mid-message or a segment was lost); re-synchronised on the next SIP start line.`);
+          if (res.incomplete) diagnostics.push(`WARNING: ${tag}: the last SIP message is incomplete (${res.incomplete.missing == null ? 'end of headers not seen' : res.incomplete.missing + ' body byte(s) missing'}) because the capture ended or a segment was lost; it was dropped rather than shown truncated.`);
+        }
+      }
+    }
+  }
+  out.sort((a, b) => a.ts - b.ts);
+  return out;
+}
+
+function parseSipMessage(entry) {
+  const text = bytesToStr(entry.raw);
+  const sepIdx = text.indexOf('\r\n\r\n');
+  const head = sepIdx === -1 ? text : text.slice(0, sepIdx);
+  const rawBody = sepIdx === -1 ? '' : text.slice(sepIdx + 4);
+  const body = rawBody.replace(/\s+$/, '');
+  const rawLines = head.split(/\r\n|\r|\n/);
+  const lines = [];
+  for (const line of rawLines) {
+    if ((line.startsWith(' ') || line.startsWith('\t')) && lines.length > 1) lines[lines.length - 1] += ' ' + line.trim();
+    else lines.push(line);
+  }
+  const startLine = (lines[0] || '').trim();
+  const headers = [];
+  for (const line of lines.slice(1)) {
+    const idx = line.indexOf(':');
+    if (idx === -1 || !line.trim()) continue;
+    const origName = line.slice(0, idx).trim();
+    headers.push([origName, canonHeader(origName), line.slice(idx + 1).trim()]);
+  }
+  const isResponse = /^SIP\/2\.0/.test(startLine);
+  let method = null, statusCode = null, reason = '';
+  if (isResponse) { const parts = startLine.split(' '); statusCode = parts[1] || '?'; reason = parts.slice(2).join(' '); }
+  else method = startLine.split(' ')[0];
+
+  function get(name) { const ln = canonHeader(name); for (const [, c, v] of headers) if (c === ln) return v; return null; }
+  const cseq = get('CSeq');
+  let cseqNum = '?', cseqMethod = method || '';
+  if (cseq) { const p = cseq.trim().split(/\s+/); cseqNum = p[0]; cseqMethod = p[1] || cseqMethod; }
+  function getViaList() { const out = []; for (const [, c, v] of headers) if (c === 'via') out.push(v); return out; }
+  function branch() {
+    const vias = getViaList();
+    if (!vias.length) return null;
+    for (const part of vias[0].split(';')) {
+      const t = part.trim();
+      if (t.toLowerCase().startsWith('branch=')) return t.split('=').slice(1).join('=').trim();
+    }
+    return null;
+  }
+  function viaTransport() {
+    const vias = getViaList();
+    if (!vias.length) return entry.proto || 'UDP';
+    const m = vias[0].match(/^SIP\/2\.0\/(\S+)/i);
+    return m ? m[1].toUpperCase() : (entry.proto || 'UDP');
+  }
+
+  let declaredLength = null;
+  for (const [, canon, value] of headers) {
+    if (canon === 'content-length') {
+      const n = parseInt(value, 10);
+      if (!Number.isNaN(n)) declaredLength = n;
+      break;
+    }
+  }
+  const capturedBodyLength = rawBody.length;
+  const truncated = declaredLength !== null && capturedBodyLength < declaredLength;
+
+  return { ts: entry.ts, srcIp: entry.srcIp, srcPort: entry.srcPort, dstIp: entry.dstIp, dstPort: entry.dstPort,
+    transport: entry.proto || 'UDP', startLine, headers, body, rawText: text, isResponse, method, statusCode, reason,
+    cseqNum, cseqMethod, get, branch, getViaList, viaTransport, synthesized: !!entry.synthesized,
+    declaredContentLength: declaredLength,
+    actualBodyLength: capturedBodyLength,
+    truncated };
+}
+
+function xmlEscape(s) { return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
+function sanitizeComment(s) { return String(s).replace(/--/g, '- -'); }
+function escapeHtml(s) { return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+function escapeXmlText(s) { return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
+
+function templatizeSdp(body) {
+  let mIdx = 0, lastMPort = null, lastMPortVar = null;
+  const extraM = [];
+  let rtcpOmitted = false;
+  const out = body.replace(/\r\n|\r/g, '\n').split('\n').reduce((acc, line) => {
+    if (line.startsWith('o=') || line.startsWith('c=')) {
+      line = line.replace(/IN IP4 [\d.]+/, 'IN IP4 [media_ip]');
+      line = line.replace(/IN IP6 [0-9a-fA-F:.]+/, 'IN IP6 [media_ip]');
+    }
+    if (line.startsWith('m=')) {
+      const m = line.match(/^(m=\S+) (\d+)([\s\S]*)$/);
+      if (m) {
+        const port = parseInt(m[2], 10);
+        if (port === 0) {
+          lastMPort = null;
+          lastMPortVar = null;
+        } else {
+          mIdx++;
+          lastMPort = port;
+          lastMPortVar = mIdx === 1 ? '[media_port]' : `[media_port_${mIdx}]`;
+          if (mIdx > 1) extraM.push(mIdx);
+          line = `${m[1]} ${lastMPortVar}${m[3]}`;
+        }
+      }
+    }
+    if (line.startsWith('a=rtcp:') && lastMPort !== null) {
+      const m = line.match(/^a=rtcp:(\d+)([\s\S]*)$/);
+      if (m) {
+        const rtcpPort = parseInt(m[1], 10);
+        if (rtcpPort === lastMPort) {
+          line = `a=rtcp:${lastMPortVar}${m[2]}`;
+        } else if (rtcpPort === lastMPort + 1) {
+          // Omit default RTP+1 a=rtcp (RFC 3605): SIPp does not evaluate [media_port]+1 inline.
+          rtcpOmitted = true;
+          return acc;
+        }
+      }
+    }
+    acc.push(line);
+    return acc;
+  }, []).join('\n');
+  return { text: out, extraM, rtcpOmitted };
+}
+
+/* A B2BUA/SBC reuses Call-ID, From/To tags, CSeq and even RSeq on its two legs, so
+   anything that pairs or compares messages must stay inside one leg (host pair)
+   and, where a To-tag is present, inside one dialog. */
+const legOf = m => [m.srcIp, m.dstIp].sort().join('|');
+const toTagOf = m => ((m.get('To') || '').match(/;\s*tag=([^;>\s,]+)/i) || [])[1] || '';
+const sameLeg = (a, b) => legOf(a) === legOf(b);
+const sameDialog = (a, b) => {
+  if (!sameLeg(a, b)) return false;
+  const ta = toTagOf(a), tb = toTagOf(b);
+  return !ta || !tb || ta === tb;
+};
+const cseqKeyOf = m => `${legOf(m)}|${m.cseqNum}`;
+
+function dedupeMessages(msgs) {
+  const seen = new Set();
+  const kept = [];
+  let removed = 0;
+  for (const m of msgs) {
+    let key;
+    if (m.isResponse) {
+      const rseq  = m.get('RSeq') || '';
+      const toTag = ((m.get('To') || '').match(/;tag=([^;\s]+)/) || [])[1] || '';
+      key = `R|${legOf(m)}|${m.statusCode}|${m.cseqNum}|${m.cseqMethod}|${rseq}|${toTag}`;
+    } else {
+      key = `Q|${legOf(m)}|${m.method}|${m.cseqNum}|${m.branch() || ''}`;
+    }
+    if (seen.has(key)) { removed++; continue; }
+    seen.add(key);
+    kept.push(m);
+  }
+  return { kept, removed };
+}
+
+function detectPreconditionFlow(callMsgs, diagnostics, synthesizePrack) {
+  const precondAttr = /(?:^|\r?\n)a=(curr|des|conf):qos /i;
+  const reliable183s = callMsgs.filter(m =>
+    m.isResponse && m.statusCode === '183' &&
+    /100rel/i.test(m.get('Require') || '') &&
+    m.get('RSeq') &&
+    precondAttr.test(m.body || '')
+  );
+  if (!reliable183s.length) return false;
+  const uacPracks = callMsgs.filter(m => !m.isResponse && m.method === 'PRACK');
+  const uacUpdates = callMsgs.filter(m => !m.isResponse && m.method === 'UPDATE');
+  const parts = [`${reliable183s.length} reliable 183`];
+  if (uacPracks.length) parts.push(`${uacPracks.length} PRACK`);
+  if (uacUpdates.length) parts.push(`${uacUpdates.length} UPDATE`);
+  diagnostics.push(`RFC 3312 precondition flow detected (${parts.join(', ')}). RSeq and RAck values are reproduced as literals from the capture — if your SBC emits variable RSeq on re-runs, hand-edit those fields in the generated XML.`);
+  if (uacPracks.length < reliable183s.length) {
+    if (synthesizePrack) {
+      diagnostics.push(`INFO: ${reliable183s.length} reliable 183(s) but only ${uacPracks.length} PRACK(s) captured. Synthesize PRACK is enabled, so missing PRACK(s) and their 200 OK(s) will be generated below.`);
+    } else {
+      diagnostics.push(`WARNING: ${reliable183s.length} reliable 183(s) but only ${uacPracks.length} PRACK(s) captured. A reliable 183 without a PRACK is a protocol error at most SBCs. The scenario has NOT been modified — no PRACK was synthesized, since that would require inventing an RAck value. Re-capture with the full flow or tick "Synthesize PRACK" to opt in.`);
+    }
+  }
+  return true;
+}
+
+
+function synthesizeAckForInvite(invite, finalResp, uacIp, uacPort, diagnostics) {
+  const is2xx = /^2/.test(finalResp.statusCode);
+  let reqUri = invite.startLine.split(' ')[1] || '';
+  if (is2xx) {
+    const contact = finalResp.get('Contact');
+    if (contact) {
+      const m = contact.match(/<([^>]+)>/) || contact.match(/^\s*(\S+)/);
+      if (m) reqUri = m[1];
+    }
+  }
+  const headers = [];
+  for (const [origName, canon, value] of invite.headers) {
+    if (canon === 'cseq') {
+      const parts = value.trim().split(/\s+/);
+      headers.push([origName, canon, `${parts[0]} ACK`]);
+    } else if (canon === 'to') {
+      if (is2xx) headers.push([origName, canon, finalResp.get('To') || value]);
+      else headers.push([origName, canon, value]);
+    } else if (canon === 'content-type' || canon === 'content-length' || canon === 'contact' || canon === 'route') {
+      continue;
+    } else if (canon === 'via') {
+      if (is2xx) headers.push([origName, canon, value.replace(/branch=[^;\s]+/i, `branch=z9hG4bK-SYNTH-ACK-${invite.cseqNum}`)]);
+      else headers.push([origName, canon, value]);
+    } else headers.push([origName, canon, value]);
+  }
+  const msg = {
+    ts: finalResp.ts + 0.0001, srcIp: uacIp, srcPort: uacPort,
+    dstIp: finalResp.srcIp, dstPort: finalResp.srcPort, transport: invite.transport,
+    startLine: `ACK ${reqUri} SIP/2.0`, headers, body: '',
+    rawText: `ACK ${reqUri} SIP/2.0\r\n` + headers.map(([, , v]) => `${v}\r\n`).join(''),
+    isResponse: false, method: 'ACK', statusCode: null, reason: '',
+    cseqNum: invite.cseqNum, cseqMethod: 'ACK', synthesized: true,
+    get(name) { const ln = canonHeader(name); for (const [, c, v] of headers) if (c === ln) return v; return null; },
+    branch() {
+      const vias = headers.filter(h => h[1] === 'via').map(h => h[2]);
+      if (!vias.length) return null;
+      for (const part of vias[0].split(';')) {
+        const t = part.trim();
+        if (t.toLowerCase().startsWith('branch=')) return t.split('=').slice(1).join('=').trim();
+      }
+      return null;
+    },
+    getViaList() { return headers.filter(h => h[1] === 'via').map(h => h[2]); },
+    viaTransport() { return invite.viaTransport(); }
+  };
+  diagnostics.push(`Capture ends at ${finalResp.statusCode} without a captured ACK — synthesized one (${is2xx ? 'ACK-to-2xx, fresh branch, route set if present' : 'ACK-to-non-2xx, reuses INVITE branch, no route set'}).`);
+  return msg;
+}
+
+function isPrackFor(x, resp) {
+  if (x.isResponse || x.method !== 'PRACK') return false;
+  const ra = (x.get('RAck') || '').trim().split(/\s+/);
+  if (ra.length < 3) return false;
+  return ra[0] === (resp.get('RSeq') || '').trim() && ra[1] === String(resp.cseqNum) && sameDialog(x, resp);
+}
+
+function synthesizePrack(invite, resp183, uacIp, uacPort, rseq, diagnostics, cseqOffset) {
+  const contactMatch = (resp183.get('Contact') || '').match(/<([^>]+)>/);
+  const reqUri = contactMatch ? contactMatch[1] : invite.startLine.split(/\s+/)[1];
+  const prackCseq = String(parseInt(invite.cseqNum, 10) + 1 + (cseqOffset || 0));
+  const keep = ['via', 'from', 'call-id', 'max-forwards', 'privacy', 'session-id'];
+  const headers = [];
+  for (const [origName, canon, value] of invite.headers) {
+    if (canon === 'via') headers.push([origName, canon, value.replace(/branch=[^;\s]+/i, `branch=z9hG4bK-SYNTH-PRACK-${prackCseq}`)]);
+    else if (canon === 'to') headers.push([origName, canon, resp183.get('To') || value]);
+    else if (canon === 'cseq') headers.push([origName, canon, `${prackCseq} PRACK`]);
+    else if (keep.includes(canon)) headers.push([origName, canon, value]);
+  }
+  headers.push(['RAck', 'rack', `${rseq} ${invite.cseqNum} INVITE`]);
+  const msg = {
+    ts: resp183.ts + 0.0005,
+    srcIp: uacIp, srcPort: uacPort,
+    dstIp: resp183.srcIp, dstPort: resp183.srcPort,
+    transport: invite.transport,
+    startLine: `PRACK ${reqUri} SIP/2.0`,
+    headers, body: '', rawText: '',
+    isResponse: false, method: 'PRACK', statusCode: null, reason: '',
+    cseqNum: prackCseq, cseqMethod: 'PRACK', synthesized: true,
+    get(name) { const ln = canonHeader(name); for (const [, c, v] of headers) if (c === ln) return v; return null; },
+    branch() { const v = (this.get('Via') || '').match(/branch=([^;\s]+)/i); return v ? v[1] : null; },
+    getViaList() { return headers.filter(h => h[1] === 'via').map(h => h[2]); },
+    viaTransport() { return invite.viaTransport(); }
+  };
+  msg.rawText = msg.startLine + '\r\n' + headers.map(([n, , v]) => `${n}: ${v}`).join('\r\n') + '\r\n\r\n';
+  diagnostics.push(`Synthesized PRACK (CSeq ${prackCseq}, RAck: ${rseq} ${invite.cseqNum} INVITE) for the reliable 183 — it was NOT present in the capture; RAck was derived from the 183's RSeq and the INVITE's CSeq.`);
+  return msg;
+}
+
+function synthesizePrack200(prack, diagnostics) {
+  const headers = [
+    ['Via', 'via', prack.get('Via')],
+    ['From', 'from', prack.get('From')],
+    ['To', 'to', prack.get('To')],
+    ['Call-ID', 'call-id', prack.get('Call-ID')],
+    ['CSeq', 'cseq', prack.get('CSeq')],
+  ];
+  const msg = {
+    ts: prack.ts + 0.0005,
+    srcIp: prack.dstIp, srcPort: prack.dstPort,
+    dstIp: prack.srcIp, dstPort: prack.srcPort,
+    transport: prack.transport,
+    startLine: 'SIP/2.0 200 OK',
+    headers, body: '', rawText: '',
+    isResponse: true, statusCode: '200', reason: 'OK', method: null,
+    cseqNum: prack.cseqNum, cseqMethod: 'PRACK', synthesized: true,
+    get(name) { const ln = canonHeader(name); for (const [, c, v] of headers) if (c === ln) return v; return null; },
+    branch() { const v = (this.get('Via') || '').match(/branch=([^;\s]+)/i); return v ? v[1] : null; },
+    getViaList() { return headers.filter(h => h[1] === 'via').map(h => h[2]); },
+    viaTransport() { return prack.viaTransport(); }
+  };
+  msg.rawText = msg.startLine + '\r\n' + headers.map(([n, , v]) => `${n}: ${v}`).join('\r\n') + '\r\n\r\n';
+  diagnostics.push(`Synthesized 200 OK for PRACK (CSeq ${prack.cseqNum}) — the capture did not contain this response.`);
+  return msg;
+}
+
+function buildScenario(callMsgsIn, scenarioName, diagnostics, options) {
+  const opts = options || {};
+  transportOverride = (opts.transport || '').toUpperCase();
+  const callMsgs = callMsgsIn.slice();
+  const firstReq = callMsgs.find(m => !m.isResponse);
+  if (!firstReq) throw new Error('No SIP request found in this call — cannot determine which side is the UAC. (Capture may start mid-dialog or contain only responses.)');
+  if (firstReq.method !== 'INVITE') diagnostics.push(`First request in the capture is ${firstReq.method}, not INVITE. UAC = source of that message.`);
+  const uac = classifyUacSide(callMsgs);
+  const uacIp = uac.ip, uacPort = uac.port;
+  const samePeerIp = uac.samePeerIp;
+  const isUacSent = m => m.srcIp === uacIp &&
+    (!samePeerIp || m.srcPort === uacPort);
+  const isUacSide = m => isUacMessage(m, uac);
+
+  const changedUacPorts = [...new Set(callMsgs
+    .filter(m => m.srcIp === uacIp && m.srcPort !== uacPort)
+    .map(m => m.srcPort))];
+  if (changedUacPorts.length && !samePeerIp) {
+    diagnostics.push(`UAC source port changed from ${uacPort} to ${changedUacPorts.join(', ')} during the capture; direction is matched by endpoint IP so transport/source-port changes do not turn UAC messages into UAS receives.`);
+  }
+
+  for (const m of callMsgs) { m.forceMandatory = false; m.isOptionalRecv = false; m.rseqDynamic = false; m.needsRseqCapture = false; }
+
+  const lastMsg = callMsgs[callMsgs.length - 1];
+  if (lastMsg && lastMsg.isResponse && lastMsg.cseqMethod === 'INVITE' && /^[2-6]/.test(lastMsg.statusCode)) {
+    const inv = [...callMsgs].reverse().find(m => !m.isResponse && m.method === 'INVITE');
+    if (inv) callMsgs.push(synthesizeAckForInvite(inv, lastMsg, uacIp, uacPort, diagnostics));
+  }
+
+  detectPreconditionFlow(callMsgs, diagnostics, !!opts.synthesizePrack);
+
+  const truncated = callMsgs.filter(m => m.truncated);
+  if (truncated.length) {
+    const detail = truncated
+      .map(m => `${m.method || m.statusCode} CSeq ${m.cseqNum} (${m.actualBodyLength}/${m.declaredContentLength} bytes)`)
+      .join(', ');
+    diagnostics.push(
+      `WARNING: ${truncated.length} SIP message(s) are truncated — Content-Length is larger than the captured body: ${detail}. The generated scenario will send truncated bodies. Re-capture with snaplen ≥ MTU and with all IP fragments present.`
+    );
+  }
+
+  if (opts.synthesizePrack) {
+    const inserts = [];
+    const synthCount = new Map();
+    for (let i = 0; i < callMsgs.length; i++) {
+      const m = callMsgs[i];
+      if (!m.isResponse || m.statusCode !== '183') continue;
+      if (!/100rel/i.test(m.get('Require') || '')) continue;
+      const rseq = m.get('RSeq'); if (!rseq) continue;
+      const already = callMsgs.some(x => isPrackFor(x, m));
+      if (already) continue;
+      const inv = callMsgs.slice(0, i).reverse().find(x => !x.isResponse && x.method === 'INVITE' && x.cseqNum === m.cseqNum && sameLeg(x, m));
+      if (!inv) continue;
+      const dk = `${legOf(inv)}|${inv.cseqNum}`;
+      const off = synthCount.get(dk) || 0; synthCount.set(dk, off + 1);
+      const prack = synthesizePrack(inv, m, uacIp, uacPort, rseq, diagnostics, off);
+      const ok200 = synthesizePrack200(prack, diagnostics);
+      inserts.push({ afterIdx: i, msgs: [prack, ok200] });
+    }
+    for (let k = inserts.length - 1; k >= 0; k--) {
+      callMsgs.splice(inserts[k].afterIdx + 1, 0, ...inserts[k].msgs);
+    }
+  }
+
+  {
+    const lastRespToTagByLeg = new Map();
+    for (const m of callMsgs) {
+      if (m.isResponse) {
+        const t = (m.get('To') || '').match(/;tag=([^;\s]+)/);
+        if (t) lastRespToTagByLeg.set(legOf(m), t[1]);
+        continue;
+      }
+      if (!isUacSide(m)) continue;
+      const lastRespToTag = lastRespToTagByLeg.get(legOf(m)) || null;
+      if (m.method === 'INVITE' || m.method === 'ACK' || m.method === 'CANCEL') continue;
+      const t = (m.get('To') || '').match(/;tag=([^;\s]+)/);
+      const thisTag = t ? t[1] : null;
+      if (lastRespToTag && thisTag && thisTag !== lastRespToTag) {
+        diagnostics.push(`WARNING: ${m.method} (CSeq ${m.cseqNum}) carries To-tag "${thisTag}" but the last received response used "${lastRespToTag}". The capture is likely spliced or truncated. The generated scenario uses [peer_tag_param], so SIPp sends the tag it actually received — but verify the capture is what you intended.`);
+      }
+    }
+  }
+
+  {
+    const sipp = callMsgs.filter(m => !m.isResponse && isUacSent(m) && /<?sips?:sipp@/i.test(m.get('Contact') || ''));
+    if (sipp.length) diagnostics.push(`WARNING: ${sipp.map(m => m.method + ' (CSeq ' + m.cseqNum + ')').join(', ')} carries Contact "sip:sipp@…" — that is SIPp's own auto-generated message, sent when a call is aborted on an unexpected message. This capture looks like a FAILED SIPp RUN, not a real call, so the flow in it (e.g. BYE where a PRACK belonged) is not what you want to reproduce. Capture a real working call instead, or tick "Synthesize PRACK".`);
+  }
+
+  {
+    const capProto = (firstReq.transport || 'UDP').toUpperCase();
+    const capVia = (firstReq.viaTransport() || capProto).toUpperCase();
+    if (transportOverride) {
+      diagnostics.push(`Transport forced to ${transportOverride}: Via of every UAC-sent message is SIP/2.0/${transportOverride} and ;transport= parameters in sent Request-URI / Contact / Route were rewritten to match. Run SIPp with ${transportOverride === 'TCP' ? '-t t1' : '-t u1 (default)'}.`);
+      const rrOther = callMsgs.some(x => x.isResponse && new RegExp(';transport=' + (transportOverride === 'TCP' ? 'udp' : 'tcp'), 'i').test(x.get('Record-Route') || ''));
+      if (rrOther) diagnostics.push(`Note: the peer's Record-Route still advertises the other transport. [routes] is built by SIPp from what the peer sends at run time, so those Route headers keep the peer's value.`);
+    } else if (capVia !== capProto) {
+      diagnostics.push(`WARNING: the capture was ${capProto} on the wire but the INVITE's Via says ${capVia}. "As captured" reproduces that mismatch; pick UDP or TCP under "Generate scenario as" to make the scenario consistent.`);
+    }
+  }
+
+  {
+    const lastProv = [...callMsgs].reverse().find(m => m.isResponse && /^1/.test(m.statusCode) && sameLeg(m, firstReq));
+    const contactUri = lastProv && ((lastProv.get('Contact') || '').match(/<([^>]+)>/) || (lastProv.get('Contact') || '').match(/(sips?:[^;,\s]+)/i));
+    const contactEp = contactUri ? uriHostPort(contactUri[1]) : null;
+    if (contactEp && contactEp.host && contactEp.host !== firstReq.dstIp) {
+      diagnostics.push(`Note: INVITE was sent to ${firstReq.dstIp}, but the last provisional advertises Contact host ${contactEp.host}. In-dialog requests will be routed to the Contact host by SIPp when [routes] is set.`);
+    }
+  }
+
+  const inviteFinalStatusByCseq = new Map();
+  for (const m of callMsgs) {
+    if (m.isResponse && m.cseqMethod === 'INVITE' && /^[2-6]/.test(m.statusCode)) {
+      inviteFinalStatusByCseq.set(cseqKeyOf(m), /^2/.test(m.statusCode));
+    }
+  }
+
+  let uacInviteCount = 0;
+  const isReInvite = m => {
+    if (m.isResponse) return false;
+    if (m.method !== 'INVITE') return false;
+    if (!isUacSide(m)) return false;
+    uacInviteCount++;
+    return uacInviteCount > 1;
+  };
+
+  const branchMap = new Map();
+  let branchCounter = 0;
+  for (const m of callMsgs) {
+    if (isUacSide(m)) {
+      const b = m.branch();
+      if (b && !branchMap.has(b)) { branchCounter += 1; branchMap.set(b, `z9hG4bK-[call_number]-${branchCounter}`); }
+    }
+  }
+
+  const fromTagMap = new Map();
+  for (const m of callMsgs) {
+    if (isUacSide(m)) {
+      const frm = m.get('From') || '';
+      for (const part of frm.split(';')) {
+        const t = part.trim();
+        if (t.toLowerCase().startsWith('tag=')) {
+          const origTag = t.split('=').slice(1).join('=').trim();
+          if (!fromTagMap.has(origTag)) fromTagMap.set(origTag, `${origTag}-[call_number]`);
+        }
+      }
+    }
+  }
+
+  for (let pi = 0; pi < callMsgs.length; pi++) {
+    const pr = callMsgs[pi];
+    if (pr.isResponse || pr.method !== 'PRACK') continue;
+    const resp = callMsgs.slice(0, pi).reverse().find(r => r.isResponse && r.get('RSeq') && isPrackFor(pr, r));
+    if (resp) { pr.rseqDynamic = true; resp.needsRseqCapture = true; }
+  }
+
+  // Mark non-triggering 1xx provisional responses as optional when another mandatory
+  // <recv> (e.g., 200 OK or a reliable 183 capturing RSeq) follows before the next <send>.
+  for (let i = 0; i < callMsgs.length; i++) {
+    const m = callMsgs[i];
+    if (isUacSide(m) || !m.isResponse || !/^1/.test(m.statusCode) || m.needsRseqCapture) continue;
+    let hasMandatoryAhead = false;
+    for (let j = i + 1; j < callMsgs.length && !isUacSide(callMsgs[j]); j++) {
+      const nxt = callMsgs[j];
+      if (!nxt.isResponse || !/^1/.test(nxt.statusCode) || nxt.needsRseqCapture) {
+        hasMandatoryAhead = true;
+        break;
+      }
+    }
+    if (hasMandatoryAhead) m.isOptionalRecv = true;
+  }
+
+  let routeSetActive = false, multipleMSeen = false;
+  const blocks = [];
+  let prevTs = null;
+  let totalPauseMs = 0;
+  let pausesAdded = 0;
+  let pauseCapped = false;
+
+  for (const m of callMsgs) {
+    const prefixParts = [];
+    if (opts.preserveTiming && prevTs !== null) {
+      const deltaMs = Math.round((m.ts - prevTs) * 1000);
+      if (deltaMs >= 5) {
+        const capped = Math.min(deltaMs, 5000);
+        if (capped < deltaMs) pauseCapped = true;
+        prefixParts.push(`  <pause milliseconds="${capped}"/>\n`);
+        totalPauseMs += capped;
+        pausesAdded++;
+      }
+    }
+    let rendered;
+    if (isUacSide(m)) {
+      const reInvite = isReInvite(m);
+      rendered = renderSend(m, branchMap, fromTagMap, routeSetActive, inviteFinalStatusByCseq, reInvite).text;
+    } else {
+      const r = renderRecv(m, routeSetActive, callMsgs);
+      routeSetActive = r.routeSetActive;
+      rendered = r.text;
+    }
+    blocks.push(prefixParts.join('') + rendered);
+    prevTs = m.ts;
+
+    if (isUacSide(m) && /\bm=/.test(m.body) && (m.body.match(/^m=/gm) || []).length > 1) multipleMSeen = true;
+  }
+
+  if (multipleMSeen) diagnostics.push('SDP with multiple m= lines detected — secondary media streams were templated as [media_port_2], [media_port_3], … which you must define via SIPp -set or they will be sent literally.');
+  if (opts.preserveTiming) {
+    if (pausesAdded > 0) {
+      diagnostics.push(`Timing preserved: added ${pausesAdded} <pause> block(s), total ${totalPauseMs} ms${pauseCapped ? ' (some inter-message gaps > 5000 ms were capped)' : ''}.`);
+    }
+    if (totalPauseMs > 15000) {
+      diagnostics.push(`WARNING: total added pause time is ${(totalPauseMs/1000).toFixed(1)} s — SIPp's default test duration is 30 s. Run with -d ${Math.ceil(totalPauseMs/1000 + 10)} or higher, or the scenario may be killed mid-flight.`);
+    }
+  }
+
+  return `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE scenario SYSTEM "sipp.dtd">\n\n<!-- Auto-generated by pcap2sipp (web) — reproduces a captured call flow as a SIPp UAC scenario. -->\n<scenario name="${xmlEscapeAttr(scenarioName)}">\n\n${blocks.join('\n\n')}\n\n</scenario>\n`;
+}
+
+let transportOverride = '';
+function getTransportOverride() {
+  const r = document.querySelector('input[name="transportOverride"]:checked');
+  return r ? r.value : '';
+}
+function applyTransportParam(str) {
+  if (!transportOverride) return str;
+  return str.replace(/;transport=(udp|tcp)/gi, (_, t) => ';transport=' + (t === t.toUpperCase() ? transportOverride : transportOverride.toLowerCase()));
+}
+
+function rebuildVia(m, branchToken) {
+  const viaVal = (m.get('Via') || '').split(',')[0].trim();
+  const transport = (transportOverride || m.viaTransport() || m.transport || 'UDP').toUpperCase();
+  const parts = viaVal.split(';');
+  const keep = [];
+  for (let i = 1; i < parts.length; i++) {
+    const p = parts[i].trim();
+    if (!p) continue;
+    const lower = p.toLowerCase();
+    if (lower.startsWith('branch=')) continue;
+    if (lower.startsWith('received=')) continue;
+    keep.push(';' + p);
+  }
+  return `SIP/2.0/${transport} [local_ip]:[local_port];branch=${branchToken}${keep.join('')}`;
+}
+
+function escapeRegExp(s) {
+  return String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+function replaceIpToken(text, ip, replacement) {
+  if (!ip) return text;
+  const esc = escapeRegExp(ip);
+  const isV6 = ip.includes(':');
+  const re = isV6
+    ? new RegExp(`(?<![0-9a-fA-F:])${esc}(?![0-9a-fA-F:])`, 'gi')
+    : new RegExp(`(?<![\\d.])${esc}(?![\\d.])`, 'g');
+  return text.replace(re, replacement);
+}
+function replaceEndpointIps(value, m) {
+  let out = String(value);
+  // renderSend() is only used for UAC-originated messages: packet source is
+  // the SIPp client endpoint and packet destination is the remote UAS.
+  if (m.srcIp) out = replaceIpToken(out, m.srcIp, '[local_ip]');
+  if (m.dstIp && m.dstIp !== m.srcIp) out = replaceIpToken(out, m.dstIp, '[remote_ip]');
+  return out;
+}
+
+function substituteCommon(m, branchMap, fromTagMap, dropRoute) {
+  const out = [];
+  let viaRewritten = false;
+  for (const [origName, canon, value] of m.headers) {
+    if (dropRoute && canon === 'route') continue;
+    const emitName = longHeaderName(canon, origName);
+    if (canon === 'call-id') {
+      out.push([emitName, '[call_id]']);
+    } else if (canon === 'via') {
+      if (!viaRewritten) {
+        const b = m.branch();
+        const token = branchMap.get(b) || 'z9hG4bK-[call_number]-x';
+        out.push([emitName, rebuildVia(m, token)]);
+        viaRewritten = true;
+      } else {
+        out.push([emitName, value]);
+      }
+    } else if (canon === 'contact') {
+      const rewriteUri = (u) => {
+        const mm = u.match(/^(sips?):(([^@;>]+)@)?(\[[^\]]+\]|[^;>:]+)(:\d+)?(;.*)?$/i);
+        if (!mm) return u;
+        const [, scheme, , user, , , tail] = mm;
+        return `${scheme}:${user ? user + '@' : ''}[local_ip]:[local_port]${tail || ''}`;
+      };
+      const newVal = value.split(',').map(s => {
+        if (/<[^>]+>/.test(s)) return s.replace(/<([^>]+)>/, (_, u) => `<${rewriteUri(u)}>`);
+        return s.replace(/(\s*)(sips?:[^\s,]+)/i, (_, sp, u) => `${sp}${rewriteUri(u)}`);
+      }).join(',');
+      out.push([emitName, newVal]);
+    } else if (canon === 'from') {
+      let newVal = value;
+      for (const [orig, token] of fromTagMap.entries()) {
+        const re = new RegExp(`(;\\s*tag=)${escapeRegExp(orig)}(?=[;\\s>,]|$)`, 'gi');
+        newVal = newVal.replace(re, `$1${token}`);
+      }
+      out.push([emitName, newVal]);
+    } else if (canon === 'content-length') {
+      continue;
+    } else {
+      out.push([emitName, replaceEndpointIps(value, m)]);
+    }
+  }
+  return out;
+}
+
+function longHeaderName(canon, fallback) {
+  const map = {
+    'call-id': 'Call-ID', 'via': 'Via', 'from': 'From', 'to': 'To',
+    'contact': 'Contact', 'cseq': 'CSeq', 'content-type': 'Content-Type',
+    'content-length': 'Content-Length', 'max-forwards': 'Max-Forwards',
+    'record-route': 'Record-Route', 'route': 'Route', 'allow': 'Allow',
+    'supported': 'Supported', 'require': 'Require', 'user-agent': 'User-Agent',
+    'session-expires': 'Session-Expires', 'min-se': 'Min-SE',
+    'event': 'Event', 'allow-events': 'Allow-Events',
+    'refer-to': 'Refer-To', 'referred-by': 'Referred-By', 'subject': 'Subject',
+    'accept-contact': 'Accept-Contact', 'reject-contact': 'Reject-Contact',
+    'request-disposition': 'Request-Disposition', 'content-encoding': 'Content-Encoding'
+  };
+  return map[canon] || fallback.replace(/^./, c => c.toUpperCase());
+}
+
+function renderSend(m, branchMap, fromTagMap, routeSetActive, inviteFinalStatusByCseq, isReInvite) {
+  const isAck = m.method === 'ACK';
+  const isCancel = m.method === 'CANCEL';
+  const isInvite = m.method === 'INVITE';
+  const isPrack = m.method === 'PRACK';
+  const isUpdate = m.method === 'UPDATE';
+  const isAckTo2xx = isAck && inviteFinalStatusByCseq.get(cseqKeyOf(m)) === true;
+
+  let injectRoutes = false;
+  if (routeSetActive && !isCancel) {
+    if (!isAck) injectRoutes = true;
+    else if (isAckTo2xx) injectRoutes = true;
+  }
+
+  const headers = substituteCommon(m, branchMap, fromTagMap, injectRoutes);
+  if (transportOverride) {
+    for (const h of headers) {
+      const ln = h[0].toLowerCase();
+      if (ln === 'contact' || ln === 'route') h[1] = applyTransportParam(h[1]);
+    }
+  }
+  let toIdx = -1;
+  for (let i = 0; i < headers.length; i++) if (headers[i][0].toLowerCase() === 'to') { toIdx = i; break; }
+
+  if (toIdx !== -1) {
+    const [n, v] = headers[toIdx];
+    const hasTag = /;\s*tag=/i.test(v);
+    const base = v.replace(/;\s*tag=[^;>\s,]*/gi, '').trim();
+    if (isCancel) headers[toIdx] = [n, base];
+    else if (isAck || hasTag) headers[toIdx] = [n, base + '[peer_tag_param]'];
+  }
+  if (isPrack && m.rseqDynamic) {
+    for (let i = 0; i < headers.length; i++) {
+      if (headers[i][0].toLowerCase() === 'rack') headers[i] = [headers[i][0], headers[i][1].trim().replace(/^\d+/, '[$rseq]')];
+    }
+  }
+
+  const headerText = headers.map(([n, v]) => `${n}: ${v}`).join('\n');
+  const routesLine = injectRoutes ? '\n[routes]' : '';
+
+  let bodyText = '', sdpNote = '';
+  if (m.body.trim()) {
+    const s = templatizeSdp(m.body);
+    bodyText = '\n\n' + s.text;
+    if (s.extraM.length) sdpNote += `  <!-- SDP contained ${s.extraM.length + 1} m= lines; additional ports templated as [media_port_${s.extraM.join('}], [media_port_')}] -->\n`;
+    if (s.rtcpOmitted) sdpNote += `  <!-- Omitted default a=rtcp:<port+1> line(s) (RFC 3605 default) because SIPp does not evaluate [media_port]+1 arithmetic inline. -->\n`;
+  }
+  const contentLengthLine = bodyText ? '\nContent-Length: [len]' : '\nContent-Length: 0';
+
+  let note = '';
+  if (m.autoNote) {
+    note = `  <!-- ${sanitizeComment(m.autoNote)} -->\n`;
+  } else if (m.synthesized) {
+    if (isPrack) {
+      note = `  <!-- Synthesized by pcap2sipp: PRACK for a reliable 183 that had no PRACK in the capture. RAck derived from the 183's RSeq and the INVITE's CSeq. -->\n`;
+    } else {
+      note = `  <!-- Synthesized by pcap2sipp: capture truncated before the UAC's ${isAckTo2xx ? 'ACK-to-2xx' : 'ACK-to-non-2xx'} -->\n`;
+    }
+  }
+  else if (isCancel) note = "  <!-- CANCEL reuses the INVITE transaction's branch/CSeq/From-tag; To has no tag, per RFC 3261 -->\n";
+  else if (isAckTo2xx) note = "  <!-- ACK to 2xx: new transaction (fresh branch); To carries the peer tag from the 200 OK, and the dialog's route set is included -->\n";
+  else if (isAck) note = "  <!-- ACK to non-2xx: reuses INVITE branch/CSeq; To carries the final response's tag per RFC 3261 §17.1.1.3 (no route set — that's only for ACK-to-2xx) -->\n";
+  else if (isInvite && isReInvite) note = "  <!-- Re-INVITE: in-dialog request, same Call-ID / From-tag, incremented CSeq, fresh branch, [routes] included -->\n";
+  else if (isPrack) note = m.rseqDynamic
+    ? "  <!-- PRACK: RAck RSeq comes from this run's 183 ([$rseq], captured by the preceding <recv>); CSeq part is literal -->\n"
+    : "  <!-- PRACK: RAck value is literal from the capture — verify it matches this run's 183 RSeq -->\n";
+  else if (isUpdate) note = "  <!-- UPDATE: RFC 3311 in-dialog request; carries the dialog route set when established -->\n";
+
+  const effectiveTransport = (transportOverride || m.viaTransport() || m.transport || 'UDP').toUpperCase();
+  const sendAttrs = (isAck || effectiveTransport === 'TCP') ? '' : ' retrans="500"';
+  const payload = `${applyTransportParam(replaceEndpointIps(m.startLine, m))}\n${headerText}${routesLine}${contentLengthLine}${bodyText}`.replace(/\]\]>/g, ']]]]><![CDATA[>');
+  return {
+    text: `${sdpNote}${note}  <send${sendAttrs}>\n    <![CDATA[\n\n${payload}\n\n    ]]>\n  </send>`
+  };
+}
+
+function renderRecv(m, routeSetActive, callMsgs) {
+  let attrs;
+  if (m.isResponse) {
+    attrs = `response="${m.statusCode}"${m.isOptionalRecv ? ' optional="true"' : ''}`;
+  } else attrs = `request="${m.method}"`;
+
+  let rrsAttr = '';
+  let newRouteSetActive = routeSetActive;
+  const rr = m.get('Record-Route');
+  if (!routeSetActive && rr) {
+    const n = m.isResponse ? parseInt(m.statusCode, 10) : 0;
+    if (!m.isResponse || n >= 180) { rrsAttr = ' rrs="true"'; newRouteSetActive = true; }
+  }
+
+  const forceNote = m.forceMandatory
+    ? `  <!-- Auto-promoted from optional to mandatory: SIPp requires at least one non-optional <recv> between consecutive <send> blocks. -->\n`
+    : '';
+
+  const reliable183 = m.isResponse && m.statusCode === '183' && /100rel/i.test(m.get('Require') || '');
+  const precond183 = reliable183 && /(?:^|\r?\n)a=(curr|des|conf):qos /i.test(m.body || '');
+  let recvNote = '';
+  if (reliable183) {
+    const hasPrack = Array.isArray(callMsgs) && callMsgs.some(x => isPrackFor(x, m));
+    if (hasPrack) {
+      recvNote = `  <!-- 183 Session Progress with Require: 100rel (RFC 3262)${precond183 ? ' and RFC 3312 preconditions' : ''} — the following PRACK carries RAck: <RSeq> <CSeq> INVITE. -->\n`;
+    } else {
+      recvNote = `  <!-- 183 Session Progress with Require: 100rel, RSeq: ${sanitizeComment(m.get('RSeq') || '?')} — no PRACK was sent by the UAC in this capture. Most SBCs will retransmit this 183 until they receive one. -->\n`;
+    }
+  } else if (!m.isResponse) {
+    recvNote = `  <!-- captured: ${sanitizeComment(m.startLine)} -->\n`;
+  }
+
+  const rseqAction = m.needsRseqCapture
+    ? `    <action><ereg regexp="[0-9]+" search_in="hdr" header="RSeq:" check_it="true" assign_to="rseq"/></action>\n`
+    : '';
+  return {
+    text: `${forceNote}${recvNote}  <recv ${attrs}${rrsAttr}>\n${rseqAction}  </recv>`,
+    routeSetActive: newRouteSetActive
+  };
+}
+
+function methodColorVar(m) {
+  if (m.isResponse) {
+    const n = parseInt(m.statusCode, 10);
+    if (n >= 100 && n < 200) return 'var(--c-1xx)';
+    if (n >= 200 && n < 300) return 'var(--c-2xx)';
+    if (n >= 300 && n < 600) return 'var(--c-err)';
+    return 'var(--c-neutral)';
+  }
+  if (m.method === 'INVITE') return 'var(--c-invite)';
+  if (m.method === 'ACK') return 'var(--c-ack)';
+  if (m.method === 'BYE' || m.method === 'CANCEL') return 'var(--c-teardown)';
+  if (['PRACK', 'UPDATE', 'INFO', 'NOTIFY', 'REFER', 'SUBSCRIBE'].includes(m.method)) return 'var(--c-indialog)';
+  return 'var(--c-neutral)';
+}
+
+function classifyUacSide(msgs) {
+  const firstReq = msgs.find(m => !m.isResponse);
+  return firstReq ? { ip: firstReq.srcIp, port: firstReq.srcPort, samePeerIp: firstReq.srcIp === firstReq.dstIp } : null;
+}
+function isUacMessage(m, uac) {
+  if (m.synthesized && !m.isResponse) return true;
+  if (!uac) return false;
+  return m.srcIp === uac.ip && (!uac.samePeerIp || m.srcPort === uac.port);
+}
+
+function renderStats() {
+  const bar = document.getElementById('statsBar');
+  if (!currentCallMsgs.length) {
+    bar.innerHTML = '';
+    bar.classList.remove('active');
+    return;
+  }
+  bar.classList.add('active');
+
+  const uac = classifyUacSide(currentCallMsgs);
+
+  const first = currentCallMsgs.find(m => !m.isResponse) || currentCallMsgs[0];
+  const transport = ((first.viaTransport && first.viaTransport()) || first.transport || '—').toUpperCase();
+  const hostPort = (ip, port) => (String(ip).includes(':') ? `[${ip}]` : ip) + ':' + port;
+  const uasAddr = first && !first.isResponse ? hostPort(first.dstIp, first.dstPort) : '—';
+  const uacAddr = uac ? hostPort(uac.ip, uac.port) : '—';
+
+  bar.innerHTML = `
+    <div class="stat-cell">
+      <div class="stat-label">UAC</div>
+      <div class="stat-value" title="${escapeHtml(uacAddr)}">${escapeHtml(uacAddr)}</div>
+    </div>
+    <div class="stat-cell">
+      <div class="stat-label">UAS</div>
+      <div class="stat-value" title="${escapeHtml(uasAddr)}">${escapeHtml(uasAddr)}</div>
+    </div>
+    <div class="stat-cell">
+      <div class="stat-label">Transport</div>
+      <div class="stat-value">${escapeHtml(transport)}</div>
+    </div>
+  `;
+}
+
+function buildLadderSvg() {
+  const msgs = currentCallMsgs;
+  if (!msgs.length) return '';
+  const uac = classifyUacSide(msgs);
+  const rowHeight = 32;
+  const topPad = 44;
+  const botPad = 20;
+  const W = 820;
+  const laneLeft = 92;
+  const laneRight = W - 92;
+  const H = topPad + msgs.length * rowHeight + botPad;
+
+  const hp = (ip, port) => (String(ip).includes(':') ? '[' + ip + ']' : ip) + ':' + port;
+  const parts = [];
+  parts.push(`<svg viewBox="0 0 ${W} ${H}" width="100%" height="auto" preserveAspectRatio="xMidYMid meet" xmlns="http://www.w3.org/2000/svg">`);
+  parts.push(`<text x="${laneLeft}" y="20" fill="#a1a1aa" font-size="10" text-anchor="middle" letter-spacing="1.5" font-weight="600">UAC</text>`);
+  parts.push(`<text x="${laneRight}" y="20" fill="#a1a1aa" font-size="10" text-anchor="middle" letter-spacing="1.5" font-weight="600">UAS</text>`);
+  parts.push(`<text x="10" y="34" fill="#71717a" font-size="10" text-anchor="start">${escapeXmlText(uac ? hp(uac.ip, uac.port) : '')}</text>`);
+  const uasMsg = msgs.find(m => uac && !(m.srcIp === uac.ip && m.srcPort === uac.port));
+  parts.push(`<text x="${W - 10}" y="34" fill="#71717a" font-size="10" text-anchor="end">${escapeXmlText(uasMsg ? hp(uasMsg.srcIp, uasMsg.srcPort) : '')}</text>`);
+  parts.push(`<line x1="${laneLeft}" y1="${topPad - 4}" x2="${laneLeft}" y2="${H - botPad + 6}" stroke="#27272a" stroke-width="1" stroke-dasharray="2,5"/>`);
+  parts.push(`<line x1="${laneRight}" y1="${topPad - 4}" x2="${laneRight}" y2="${H - botPad + 6}" stroke="#27272a" stroke-width="1" stroke-dasharray="2,5"/>`);
+
+  const t0 = msgs[0].ts;
+  msgs.forEach((m, i) => {
+    const y = topPad + i * rowHeight + rowHeight / 2;
+    const isUac = isUacMessage(m, uac);
+    const x1 = isUac ? laneLeft : laneRight;
+    const x2 = isUac ? laneRight : laneLeft;
+    const color = methodColorVar(m);
+    const label = m.isResponse ? `${m.statusCode}${m.reason ? ' ' + m.reason : ''}` : m.method;
+    const dt = ((m.ts - t0) * 1000).toFixed(0);
+
+    parts.push(`<rect class="ladder-row-hit" x="0" y="${y - rowHeight / 2}" width="${W}" height="${rowHeight}" fill="transparent" data-idx="${i}"/>`);
+    parts.push(`<text x="10" y="${y + 3}" fill="#52525b" font-size="10">${dt}ms</text>`);
+
+    const arrowSize = 5;
+    const dir = isUac ? 1 : -1;
+    const lineStart = x1 + dir * 3;
+    const lineEnd = x2 - dir * arrowSize;
+    const strokeDash = (m.synthesized || m.autoGenerated) ? '4,3' : '0';
+    const strokeWidth = m.forceMandatory ? 1.8 : 1.2;
+
+    parts.push(`<circle cx="${x1}" cy="${y}" r="2" fill="${color}"/>`);
+    parts.push(`<line x1="${lineStart}" y1="${y}" x2="${lineEnd}" y2="${y}" stroke="${color}" stroke-width="${strokeWidth}" stroke-linecap="round"${strokeDash !== '0' ? ` stroke-dasharray="${strokeDash}"` : ''}/>`);
+    parts.push(`<polygon points="${x2},${y} ${x2 - dir * arrowSize},${y - arrowSize * 0.75} ${x2 - dir * arrowSize},${y + arrowSize * 0.75}" fill="${color}"/>`);
+
+    const labelX = (x1 + x2) / 2;
+    parts.push(`<text x="${labelX}" y="${y - 6}" fill="${color}" font-size="11" font-weight="500" text-anchor="middle">${escapeXmlText(label)}</text>`);
+  });
+
+  parts.push(`</svg>`);
+  return parts.join('');
+}
+
+function renderLadder() {
+  const box = document.getElementById('ladderContainer');
+  if (!currentCallMsgs.length) {
+    box.innerHTML = '<div class="ladder-empty">No messages to plot</div>';
+    return;
+  }
+  box.innerHTML = buildLadderSvg();
+}
+
+function openDrawer(idx) {
+  const m = currentCallMsgs[idx];
+  if (!m) return;
+  const uac = classifyUacSide(currentCallMsgs);
+  const isUac = isUacMessage(m, uac);
+  const dir = isUac ? 'UAC → UAS' : 'UAS → UAC';
+  const title = m.isResponse ? `${m.statusCode} ${m.reason}` : m.method;
+
+  document.getElementById('drawerTitle').textContent = title;
+  document.getElementById('drawerSub').textContent = `${dir} · ${m.srcIp}:${m.srcPort} → ${m.dstIp}:${m.dstPort} · CSeq ${m.cseqNum}${(m.synthesized || m.autoGenerated) ? ' · synthesized' : ''}`;
+
+  const body = document.getElementById('drawerBody');
+  const parts = [];
+  parts.push(`<details open><summary>Raw message<button type="button" class="copy-mini" id="copyRawBtn" title="Copy raw message" aria-label="Copy raw message"${m.rawText ? '' : ' disabled'}>${ICON_COPY}<span>Copy</span></button></summary><pre>${escapeHtml(m.rawText || '(no raw text)')}</pre></details>`);
+
+  if (m.headers && m.headers.length) {
+    const rows = m.headers.map(([origName, canon, value]) => {
+      const display = escapeHtml(value).replace(/\[(call_id|local_ip|local_port|media_ip|media_port[_\d]*|peer_tag_param|routes|branch)\]/g, '<span class="templ">[$1]</span>');
+      const nameShown = escapeHtml(origName) + (canon !== origName.toLowerCase() ? ` <span class="drawer-canon">(${canon})</span>` : '');
+      return `<tr><td>${nameShown}</td><td>${display}</td></tr>`;
+    }).join('');
+    parts.push(`<details open><summary>Parsed headers (${m.headers.length})</summary><table><tr><th>Name</th><th>Value</th></tr>${rows}</table></details>`);
+  }
+
+  if (m.body && m.body.trim()) {
+    parts.push(`<details open><summary>SDP / body</summary><pre>${escapeHtml(m.body)}</pre></details>`);
+  } else {
+    parts.push(`<details><summary>SDP / body</summary><pre class="empty-body">(no body)</pre></details>`);
+  }
+
+  body.innerHTML = parts.join('');
+  const copyRawBtn = document.getElementById('copyRawBtn');
+  copyRawBtn.dataset.icon = ICON_COPY;
+  copyRawBtn.addEventListener('click', ev => {
+    ev.preventDefault();
+    ev.stopPropagation();
+    if (m.rawText) copyWithFeedback(m.rawText, copyRawBtn);
+  });
+  document.getElementById('msgDrawer').classList.add('active');
+}
+
+function closeDrawer() {
+  document.getElementById('msgDrawer').classList.remove('active');
+}
+
+function buildRunCommand() {
+  const firstInvite = currentCallMsgs.find(m => !m.isResponse && m.method === 'INVITE');
+  if (!firstInvite) return null;
+
+  const parts = firstInvite.startLine.split(/\s+/);
+  const uri = parts[1] || 'sip:user@host';
+  const userMatch = uri.match(/sips?:([^@;>]+)@/);
+  const user = userMatch ? userMatch[1] : '1001';
+  const shQuote = s => "'" + String(s).replace(/'/g, "'\\''") + "'";
+  const safeUser = /^[A-Za-z0-9_.+\-]+$/.test(user) ? user : shQuote(user);
+
+  const targetHost = String(firstInvite.dstIp).includes(':') ? `[${firstInvite.dstIp}]` : firstInvite.dstIp;
+  const target = `${targetHost}:${firstInvite.dstPort}`;
+  const attempts = '1';
+
+  const capturedTransport = (firstInvite.transport || firstInvite.viaTransport() || '').toUpperCase();
+  const transport = (getTransportOverride() || capturedTransport).toUpperCase();
+  const transportFlag = transport === 'TCP' ? ' -t t1' : '';
+
+  const inline = `sipp -sf scenario.xml -i <LOCAL_IP> -p <LOCAL_PORT> -s ${user} ${target} -m ${attempts} -r 1${transportFlag} -trace_msg -trace_err`;
+
+  const script = `#!/bin/sh
+# Generated by pcap2sipp — reproduce the captured call against a target SBC.
+# Edit LOCAL_IP / LOCAL_PORT to match the interface you want SIPp to bind to.
+# TARGET is the INVITE destination from the capture; transport is ${getTransportOverride() ? 'forced to' : 'from the capture:'}
+# ${transport || 'UDP'}.
+
+LOCAL_IP=192.168.1.10
+LOCAL_PORT=5060
+TARGET=${target}
+
+exec sipp -sf scenario.xml \\
+  -i "$LOCAL_IP" -p "$LOCAL_PORT" \\
+  -s ${safeUser} \\
+  "$TARGET" \\
+  -m ${attempts} -r 1${transportFlag} \\
+  -trace_msg -trace_err
+`;
+
+  return { inline, script };
+}
+
+function renderRunCommand() {
+  const r = buildRunCommand();
+  const el = document.getElementById('runCmd');
+  if (!r) { el.textContent = '—'; return; }
+  el.textContent = r.inline;
+}
+
+let currentXml = '';
+
+function highlightXml(xml) {
+  let html = escapeHtml(xml);
+  html = html.replace(/(&lt;!\[CDATA\[)([\s\S]*?)(\]\]&gt;)/g,
+    (m, open, inner, close) => `<span class="xml-cdata">${open}${inner}${close}</span>`);
+  html = html.replace(/(&lt;!--[\s\S]*?--&gt;)/g, '<span class="xml-comment">$1</span>');
+  html = html.replace(/(&lt;\/?)([\w:-]+)((?:\s+[\w:-]+=&quot;[^&]*?&quot;)*)(\s*\/?&gt;)/g,
+    (m, open, name, attrs, close) => {
+      const attrHtml = attrs.replace(/([\w:-]+)=(&quot;[^&]*?&quot;)/g,
+        (_, an, av) => `${an}=<span class="xml-attr">${av}</span>`);
+      return `<span class="xml-tag">${open}${name}</span>${attrHtml}${close}`;
+    });
+  return html;
+}
+
+function applyXmlFilter() {
+  const filterInput = document.getElementById('xmlFilter');
+  const matchCount = document.getElementById('xmlMatchCount');
+  const filter = filterInput.value.trim();
+  if (!filter) {
+    document.getElementById('xmlOut').innerHTML = highlightXml(currentXml);
+    matchCount.textContent = '';
+    return;
+  }
+  const lower = filter.toLowerCase();
+  let matches = 0;
+  const html = currentXml.split('\n').map(line => {
+    const idx = line.toLowerCase().indexOf(lower);
+    if (idx === -1) return escapeHtml(line);
+    matches++;
+    const before = escapeHtml(line.slice(0, idx));
+    const hit = escapeHtml(line.slice(idx, idx + filter.length));
+    const after = escapeHtml(line.slice(idx + filter.length));
+    return `${before}<mark>${hit}</mark>${after}`;
+  }).join('\n');
+  document.getElementById('xmlOut').innerHTML = html;
+  matchCount.textContent = `${matches} line${matches === 1 ? '' : 's'}`;
+}
+
+let currentParsed = [];
+let currentCallMsgs = [];
+let currentCallId = null;
+let callList = { items: [], filename: '', seed: [] };
+let currentCallAll = [];
+let currentFlows = [];
+let currentSeedDiag = [];
+let currentBaseDiag = [];
+let currentDiagnostics = [];
+
+const dropzone = document.getElementById('dropzone');
+const dropzoneWrap = document.getElementById('dropzoneWrap');
+const fileInput = document.getElementById('fileInput');
+const newFileBtn = document.getElementById('newFileBtn');
+const errorBox = document.getElementById('errorBox');
+const workspace = document.getElementById('workspace');
+const statsBar = document.getElementById('statsBar');
+const callBar = document.getElementById('callBar');
+const callIdField = document.getElementById('callIdField');
+const callIdSelect = document.getElementById('callIdSelect');
+const flowField = document.getElementById('flowField');
+const flowSelect = document.getElementById('flowSelect');
+const scenarioNameInput = document.getElementById('scenarioName');
+const preserveTimingInput = document.getElementById('preserveTiming');
+const synthesizePrackInput = document.getElementById('synthesizePrack');
+const xmlOut = document.getElementById('xmlOut');
+const diagList = document.getElementById('diagList');
+const diagEmpty = document.getElementById('diagEmpty');
+const ladderContainer = document.getElementById('ladderContainer');
+const xmlFilterInput = document.getElementById('xmlFilter');
+
+dropzone.addEventListener('click', () => fileInput.click());
+dropzone.addEventListener('keydown', e => {
+  if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); fileInput.click(); }
+});
+dropzone.addEventListener('dragover', e => { e.preventDefault(); dropzone.classList.add('drag'); });
+dropzone.addEventListener('dragleave', () => dropzone.classList.remove('drag'));
+dropzone.addEventListener('drop', e => {
+  e.preventDefault(); dropzone.classList.remove('drag');
+  if (e.dataTransfer.files.length) handleFile(e.dataTransfer.files[0]);
+});
+fileInput.addEventListener('change', () => { if (fileInput.files.length) { const f = fileInput.files[0]; fileInput.value = ''; handleFile(f); } });
+
+newFileBtn.addEventListener('click', () => fileInput.click());
+
+ladderContainer.addEventListener('click', e => {
+  const hit = e.target.closest('[data-idx]');
+  if (!hit) return;
+  openDrawer(parseInt(hit.dataset.idx, 10));
+});
+
+document.getElementById('drawerClose').addEventListener('click', closeDrawer);
+document.getElementById('drawerBackdrop').addEventListener('click', closeDrawer);
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape') {
+    if (document.getElementById('msgDrawer').classList.contains('active')) closeDrawer();
+    else clearError();
+  }
+  if ((e.ctrlKey || e.metaKey) && e.key === 's' && workspace.classList.contains('active')) {
+    e.preventDefault();
+    document.getElementById('downloadBtn').click();
+  }
+  if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'c' && workspace.classList.contains('active')) {
+    e.preventDefault();
+    document.getElementById('copyBtn').click();
+  }
+});
+
+const ICON_COPY = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"></rect><path d="M5 15V6a2 2 0 0 1 2-2h9"></path></svg>';
+const ICON_CHECK = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"></path></svg>';
+const ICON_FAIL = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"></path></svg>';
+
+async function copyText(text) {
+  try {
+    if (navigator.clipboard && window.isSecureContext !== false) { await navigator.clipboard.writeText(text); return true; }
+  } catch (e) { }
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.cssText = 'position:fixed;top:0;left:0;opacity:0;pointer-events:none;';
+    document.body.appendChild(ta);
+    ta.select();
+    ta.setSelectionRange(0, text.length);
+    const ok = document.execCommand('copy');
+    document.body.removeChild(ta);
+    return ok;
+  } catch (e) { return false; }
+}
+
+async function copyWithFeedback(text, btn) {
+  const ok = await copyText(text);
+  const label = btn.querySelector('span');
+  const origIcon = btn.dataset.icon || ICON_COPY;
+  btn.classList.remove('done', 'failed');
+  btn.classList.add(ok ? 'done' : 'failed');
+  btn.innerHTML = (ok ? ICON_CHECK : ICON_FAIL) + (label ? `<span>${ok ? 'Copied' : 'Copy failed'}</span>` : '');
+  clearTimeout(btn._t);
+  btn._t = setTimeout(() => {
+    btn.classList.remove('done', 'failed');
+    btn.innerHTML = origIcon + (label ? '<span>Copy</span>' : '');
+  }, 1400);
+  return ok;
+}
+
+const copyCallIdBtn = document.getElementById('copyCallIdBtn');
+copyCallIdBtn.innerHTML = ICON_COPY;
+copyCallIdBtn.addEventListener('click', () => {
+  const id = callIdSelect.value;
+  if (id) copyWithFeedback(id, copyCallIdBtn);
+});
+
+function showError(msg, keepWorkspace) {
+  errorBox.textContent = msg;
+  errorBox.classList.add('active');
+  if (!keepWorkspace) {
+    workspace.classList.remove('active');
+    statsBar.classList.remove('active');
+    callBar.classList.remove('active');
+    dropzoneWrap.classList.remove('hidden');
+    newFileBtn.classList.add('hidden');
+    newPasteBtn.classList.add('hidden');
+  }
+}
+function clearError() { errorBox.classList.remove('active'); errorBox.textContent = ''; }
+
+async function handleFile(file) {
+  clearError();
+  try {
+    const buf = await file.arrayBuffer();
+    const u16 = decodeUtf16Text(buf);
+    if (u16 !== null && /^[ \t]*(?:[A-Z][A-Z0-9_.+-]* \S+ SIP\/2\.0|SIP\/2\.0 \d{3})[ \t]*\r?$/m.test(u16)) { handleSipText(u16, file.name); return; }
+    if (looksLikeSipText(buf)) { handleSipText(bytesToLatin1(new Uint8Array(buf)), file.name); return; }
+    const packets = parseCaptureFile(buf);
+    const diagnostics = [];
+    const entries = extractSipMessages(packets, diagnostics);
+    ingestEntries(entries, diagnostics, file.name);
+  } catch (err) {
+    showError('Could not parse this file: ' + err.message);
+  }
+}
+
+function ingestEntries(entries, diagnostics, filename) {
+  resetAutoMode();
+  if (!entries.length) { showError('No SIP messages were found in this capture. Check that the file contains plain (non-TLS) UDP or TCP SIP signaling.'); return; }
+  currentParsed = entries.map(parseSipMessage);
+  const callInfo = new Map();
+  for (const p of currentParsed) {
+    const id = p.get('Call-ID');
+    if (!id) continue;
+    let c = callInfo.get(id);
+    if (!c) { c = { n: 0, firstMethod: null, hasInvite: false, reqs: [], resps: [], matched: false }; callInfo.set(id, c); }
+    c.n++;
+    if (!p.isResponse) { if (!c.firstMethod) c.firstMethod = p.method; if (p.method === 'INVITE') c.hasInvite = true; c.reqs.push(p); }
+    else c.resps.push(p);
+  }
+  let noAnchor = 0, unanswered = 0;
+  for (const c of callInfo.values()) {
+    c.matched = hasTxnMatch(c.reqs, c.resps);
+    if (!c.matched) { if (!c.reqs.some(rq => ANCHOR_METHODS.includes(rq.method))) noAnchor++; else unanswered++; }
+  }
+  const allCount = callInfo.size;
+  const callIds = [...callInfo.keys()].filter(id => callInfo.get(id).matched);
+  if (!callInfo.size) { showError('SIP messages were found, but none had a Call-ID header — cannot group them into a call.'); return; }
+  if (!callIds.length) {
+    const ii = currentParsed.findIndex(p => !p.isResponse && p.method === 'INVITE' && p.get('Call-ID'));
+    if (ii !== -1) {
+      const seed = diagnostics.slice();
+      const nInv = new Set(currentParsed.filter(p => !p.isResponse && p.method === 'INVITE').map(p => p.get('Call-ID'))).size;
+      seed.push(`No INVITE in this input received a matching response, so the responses are auto-generated (INVITE-only mode)${nInv > 1 ? `; the first of ${nInv} INVITE Call-IDs is used` : ''}. UAC ${entries[ii].srcIp}:${entries[ii].srcPort} → UAS ${entries[ii].dstIp}:${entries[ii].dstPort} (${entries[ii].proto}).`);
+      enterAutoMode(entries[ii], filename, seed);
+      return;
+    }
+    showError(`SIP messages were found (${allCount} Call-ID(s)), but none contains an INVITE or REGISTER with a matching response, and there is no INVITE to auto-generate responses for.`);
+    return;
+  }
+  const seedDiagnostics = diagnostics.slice();
+  if (allCount > callIds.length) seedDiagnostics.push(`Hidden ${allCount - callIds.length} of ${allCount} Call-ID(s) that are not an INVITE/REGISTER request-response transaction (${noAnchor} without an INVITE/REGISTER request, ${unanswered} INVITE/REGISTER with no matching response).`);
+  callIdField.classList.remove('hidden');
+  document.getElementById('callIdLabel').textContent = 'CALL-ID';
+  callList = {
+    items: callIds.map(id => { const c = callInfo.get(id); return { id, kind: c.hasInvite ? 'INVITE' : 'REGISTER', n: c.n }; }),
+    filename, seed: seedDiagnostics
+  };
+  const nInv = callList.items.filter(it => it.kind === 'INVITE').length;
+  fltInvite.checked = true;
+  fltRegister.checked = nInv === 0;
+  callIdFilter.value = '';
+  document.getElementById('cntInvite').textContent = `(${nInv})`;
+  document.getElementById('cntRegister').textContent = `(${callList.items.length - nInv})`;
+  document.getElementById('callFilterBox').classList.toggle('hidden', callIds.length <= 1);
+  callIdSelect.onchange = () => { if (callIdSelect.value) selectCall(callIdSelect.value, callList.filename, callList.seed.slice()); };
+  currentCallId = null;
+  renderCallOptions();
+  workspace.classList.add('active');
+  statsBar.classList.add('active');
+  callBar.classList.add('active');
+  dropzoneWrap.classList.add('hidden');
+  newFileBtn.classList.remove('hidden');
+  newPasteBtn.classList.remove('hidden');
+}
+
+const ANCHOR_METHODS = ['INVITE', 'REGISTER'];
+
+function hasTxnMatch(reqs, resps) {
+  return reqs.filter(rq => ANCHOR_METHODS.includes(rq.method)).some(rq => resps.some(rs =>
+    rs.cseqNum === rq.cseqNum && rs.cseqMethod === rq.cseqMethod &&
+    rs.srcIp === rq.dstIp && rs.dstIp === rq.srcIp &&
+    (!rs.branch() || !rq.branch() || rs.branch() === rq.branch())));
+}
+
+const fltInvite = document.getElementById('fltInvite');
+const fltRegister = document.getElementById('fltRegister');
+const callIdFilter = document.getElementById('callIdFilter');
+function renderCallOptions() {
+  const q = callIdFilter.value.trim().replace(/^["']+|["']+$/g, '').trim().toLowerCase();
+  const textOk = it => !q || it.id.toLowerCase().includes(q);
+  const methodOk = it => (it.kind === 'INVITE' ? fltInvite.checked : fltRegister.checked);
+  const shown = callList.items.filter(it => textOk(it) && methodOk(it));
+  const hiddenByMethod = q ? callList.items.filter(it => textOk(it) && !methodOk(it)).length : 0;
+
+  if (!shown.length) {
+    callIdSelect.innerHTML = '<option value="" selected disabled>No Call-ID matches</option>';
+  } else {
+    callIdSelect.innerHTML = shown.map(it =>
+      `<option value="${xmlEscapeAttr(it.id)}">${escapeHtml(`${it.kind} · ${it.n} msg${it.n === 1 ? '' : 's'} · ${it.id}`)}</option>`).join('');
+    const keep = shown.find(it => it.id === currentCallId);
+    callIdSelect.value = (keep || shown[0]).id;
+    if (!keep) selectCall(callIdSelect.value, callList.filename, callList.seed.slice());
+  }
+  document.getElementById('callCount').textContent = `${shown.length} of ${callList.items.length}`;
+  const hint = document.getElementById('callHint');
+  if (!fltInvite.checked && !fltRegister.checked) hint.textContent = 'Tick INVITE and/or REGISTER to list calls.';
+  else if (hiddenByMethod) hint.textContent = `${hiddenByMethod} more match${hiddenByMethod === 1 ? '' : 'es'} hidden by the method tick-boxes — tick ${fltInvite.checked ? 'REGISTER' : 'INVITE'} to show ${hiddenByMethod === 1 ? 'it' : 'them'}.`;
+  else hint.textContent = '';
+}
+fltInvite.addEventListener('change', renderCallOptions);
+fltRegister.addEventListener('change', renderCallOptions);
+callIdFilter.addEventListener('input', renderCallOptions);
+
+function xmlEscapeAttr(s) { return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&apos;'}[c])); }
+
+const flowKeyOf = m => [m.srcIp, m.dstIp].sort().join('|');
+function computeFlows(msgs) {
+  const map = new Map();
+  for (const m of msgs) {
+    const key = flowKeyOf(m);
+    if (!map.has(key)) map.set(key, { key, msgs: [], uac: null, uas: null, firstMethod: '' });
+    const f = map.get(key);
+    f.msgs.push(m);
+    if (!f.uac && !m.isResponse) { f.uac = m.srcIp; f.uas = m.dstIp; f.firstMethod = m.method; }
+  }
+  const flows = [...map.values()].filter(f => hasTxnMatch(f.msgs.filter(m => !m.isResponse), f.msgs.filter(m => m.isResponse)));
+  for (const f of flows) {
+    if (!f.uac) { const m0 = f.msgs[0]; f.uac = m0.dstIp; f.uas = m0.srcIp; f.noRequest = true; }
+    const nReq = f.msgs.filter(m => !m.isResponse).length;
+    f.label = f.noRequest
+      ? `${f.uac} ← ${f.uas} · responses only · ${f.msgs.length} msgs`
+      : `${f.uac} → ${f.uas} · first request ${f.firstMethod} · ${f.msgs.length} msgs (${nReq} req / ${f.msgs.length - nReq} resp)`;
+  }
+  return flows.sort((a, b) => a.msgs[0].ts - b.msgs[0].ts);
+}
+
+function selectCall(callId, filename, seedDiagnostics) {
+  clearError();
+  currentCallId = callId;
+  currentCallAll = currentParsed.filter(p => p.get('Call-ID') === callId).sort((a, b) => a.ts - b.ts);
+  currentSeedDiag = (seedDiagnostics || []).slice();
+  const base = (filename || 'capture').replace(/\.(pcap|pcapng|txt|log|sip)$/i, '');
+  scenarioNameInput.value = `Reproduced call ${base}`;
+  currentFlows = computeFlows(currentCallAll);
+  if (currentFlows.length > 1) {
+    flowField.classList.remove('hidden');
+    flowSelect.innerHTML = currentFlows.map(f => `<option value="${xmlEscapeAttr(f.key)}">${escapeHtml(f.label)}</option>`).join('')
+      + `<option value="*">All flows merged (not recommended)</option>`;
+    flowSelect.value = currentFlows[0].key;
+  } else {
+    flowField.classList.add('hidden');
+    flowSelect.innerHTML = '';
+  }
+  applyFlow();
+}
+
+function applyFlow() {
+  const key = flowSelect.value;
+  const multi = currentFlows.length > 1;
+  const single = currentFlows.length === 1;
+  const msgs = single ? currentFlows[0].msgs : (!multi || key === '*') ? currentCallAll : currentCallAll.filter(m => flowKeyOf(m) === key);
+  const { kept, removed } = dedupeMessages(msgs);
+  currentCallMsgs = kept;
+  currentDiagnostics = currentSeedDiag.slice();
+  if (single && msgs.length < currentCallAll.length) {
+    currentDiagnostics.push(`Ignored ${currentCallAll.length - msgs.length} message(s) of other host pair(s) under this Call-ID that have no INVITE/REGISTER request-response transaction.`);
+  }
+  else if (multi && key !== '*') {
+    const f = currentFlows.find(x => x.key === key);
+    currentDiagnostics.push(`This Call-ID appears between ${currentFlows.length} host pairs. Generating only the flow ${f ? f.label : key}; ${currentCallAll.length - msgs.length} message(s) of the other flow(s) were left out.`);
+  } else if (multi) {
+    currentDiagnostics.push(`WARNING: all ${currentFlows.length} host pairs of this Call-ID are merged. The UAC is the sender of the first request; messages exchanged between any other hosts will be treated as things the UAC receives, which is almost never what you want. Pick one flow instead.`);
+  }
+  if (removed > 0) currentDiagnostics.push(`Suppressed ${removed} retransmitted message(s) (duplicate method+CSeq+branch for requests; status+CSeq+RSeq+To-tag for responses).`);
+  currentBaseDiag = currentDiagnostics.slice();
+  regenerate();
+}
+
+function renderDiagnostics() {
+  if (currentDiagnostics.length) {
+    diagList.innerHTML = currentDiagnostics.map(d => {
+      const isWarn = /^WARNING/i.test(d);
+      return `<li class="note${isWarn ? ' warn' : ' info'}">${escapeHtml(d)}</li>`;
+    }).join('');
+    diagList.classList.remove('hidden');
+    diagEmpty.classList.add('hidden');
+  } else {
+    diagList.innerHTML = '';
+    diagList.classList.add('hidden');
+    diagEmpty.classList.remove('hidden');
+  }
+}
+
+function regenerate() {
+  try {
+    const diagnostics = currentBaseDiag.slice();
+    const xml = generateXml(diagnostics);
+    currentDiagnostics = diagnostics;
+    currentXml = xml;
+    renderStats();
+    renderLadder();
+    renderDiagnostics();
+    renderRunCommand();
+    applyXmlFilter();
+  } catch (err) {
+    currentXml = '';
+    statsBar.innerHTML = '';
+    statsBar.classList.remove('active');
+    ladderContainer.innerHTML = '';
+    xmlOut.innerHTML = '';
+    document.getElementById('runCmd').textContent = '—';
+    currentDiagnostics = currentBaseDiag.slice();
+    renderDiagnostics();
+    showError('Could not build a scenario for this Call-ID: ' + err.message + ' Pick another Call-ID above.', true);
+  }
+}
+
+let regenTimer;
+scenarioNameInput.addEventListener('input', () => {
+  clearTimeout(regenTimer);
+  regenTimer = setTimeout(regenerate, 200);
+});
+preserveTimingInput.addEventListener('change', regenerate);
+synthesizePrackInput.addEventListener('change', regenerate);
+flowSelect.addEventListener('change', applyFlow);
+document.querySelectorAll('input[name="transportOverride"]').forEach(r => r.addEventListener('change', regenerate));
+let xmlFilterTimer;
+xmlFilterInput.addEventListener('input', () => {
+  clearTimeout(xmlFilterTimer);
+  xmlFilterTimer = setTimeout(applyXmlFilter, 200);
+});
+
+document.getElementById('downloadBtn').addEventListener('click', () => {
+  const blob = new Blob([currentXml], { type: 'application/xml' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = (scenarioNameInput.value || 'scenario').replace(/[^\w.-]+/g, '_') + '.xml';
+  document.body.appendChild(a); a.click(); document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+});
+
+document.getElementById('copyBtn').addEventListener('click', async () => {
+  const btn = document.getElementById('copyBtn');
+  const orig = btn.textContent;
+  const ok = await copyText(currentXml);
+  btn.textContent = ok ? 'Copied' : 'Copy failed';
+  setTimeout(() => { btn.textContent = orig; }, 1200);
+});
+
+document.getElementById('copyRunBtn').addEventListener('click', async () => {
+  const r = buildRunCommand();
+  if (!r) return;
+  const btn = document.getElementById('copyRunBtn');
+  const orig = btn.textContent;
+  const ok = await copyText(r.inline);
+  btn.textContent = ok ? 'Copied' : 'Copy failed';
+  setTimeout(() => { btn.textContent = orig; }, 1200);
+});
+
+document.getElementById('downloadRunBtn').addEventListener('click', () => {
+  const r = buildRunCommand();
+  if (!r) return;
+  const blob = new Blob([r.script], { type: 'text/x-shellscript' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = 'run.sh';
+  document.body.appendChild(a); a.click(); document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+});
+
+/* ═══════════════════════════════════════════════════════════════════════
+   Plain-text SIP input  +  INVITE-only auto-generated responses
+
+   Everything below FEEDS the existing pipeline (parseSipMessage →
+   buildScenario / renderSend / renderRecv). The capture logic above is
+   not altered: text input is converted into the same "entry" objects
+   extractSipMessages() produces, and auto-generated responses are built
+   as ordinary parsed messages.
+   ═══════════════════════════════════════════════════════════════════════ */
+
+function bytesToLatin1(u8) {
+  let s = '';
+  for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000));
+  return s;
+}
+function latin1ToBytes(s) {
+  const out = new Uint8Array(s.length);
+  for (let i = 0; i < s.length; i++) out[i] = s.charCodeAt(i) & 0xff;
+  return out;
+}
+
+/* ── 1. Detect + split a plain-text SIP trace ─────────────────────────── */
+
+const TXT_REQ_RE  = /^[A-Z][A-Z0-9_.+-]* \S+ SIP\/2\.0$/;
+const TXT_RESP_RE = /^SIP\/2\.0 \d{3}(?: .*)?$/;
+const TXT_HDR_RE  = /^[A-Za-z][A-Za-z0-9.!%*_+`'~-]*[ \t]*:/;
+const isSipStartLine = t => TXT_REQ_RE.test(t) || TXT_RESP_RE.test(t);
+
+/* Notepad's "Unicode" saves UTF-16 (BOM FF FE / FE FF); decode it, then hand the
+   text on as UTF-8 bytes (same byte-per-char form the rest of the parser uses). */
+function decodeUtf16Text(buf) {
+  if (buf.byteLength < 2) return null;
+  const b = new Uint8Array(buf, 0, 2);
+  const enc = (b[0] === 0xff && b[1] === 0xfe) ? 'utf-16le' : (b[0] === 0xfe && b[1] === 0xff) ? 'utf-16be' : null;
+  if (!enc) return null;
+  return bytesToLatin1(new TextEncoder().encode(new TextDecoder(enc).decode(buf)));
+}
+
+function looksLikeSipText(buf) {
+  if (buf.byteLength >= 4) {
+    const magic = new DataView(buf).getUint32(0, false);
+    if ([0xa1b2c3d4, 0xd4c3b2a1, 0xa1b23c4d, 0x4d3cb2a1, 0x0a0d0d0a].includes(magic)) return false;
+  }
+  const head = bytesToLatin1(new Uint8Array(buf, 0, Math.min(buf.byteLength, 65536))).replace(/^\u00EF\u00BB\u00BF/, '');
+  if (/[\x00-\x08\x0e-\x1f]/.test(head)) return false;
+  return /^[ \t]*(?:[A-Z][A-Z0-9_.+-]* \S+ SIP\/2\.0|SIP\/2\.0 \d{3})[ \t]*\r?$/m.test(head);
+}
+
+function txtHeaderValue(msg, long, short) {
+  for (const h of msg.headers) {
+    if (/^\s/.test(h)) continue;
+    const i = h.indexOf(':');
+    if (i < 1) continue;
+    const n = h.slice(0, i).trim().toLowerCase();
+    if (n === long || n === short) return h.slice(i + 1).trim();
+  }
+  return null;
+}
+function txtEnterBody(msg) {
+  msg.state = 'body';
+  const cl = parseInt(txtHeaderValue(msg, 'content-length', 'l'), 10);
+  msg.cl = Number.isNaN(cl) ? null : cl;
+  msg.sdp = /sdp/i.test(txtHeaderValue(msg, 'content-type', 'c') || '');
+  msg.bodyMode = null;
+}
+
+/* A message begins at a request line ("INVITE sip:… SIP/2.0") or a status line
+   ("SIP/2.0 183 …") and ends at the next such line, at the end of its SDP, or
+   when its Content-Length is satisfied. Anything between messages (log
+   prefixes, timestamps, "Sent/Received" banners) is ignored. */
+function splitSipText(text) {
+  const lines = text.replace(/^\u00EF\u00BB\u00BF/, '').replace(/^\uFEFF/, '').split(/\r\n|\n|\r/);
+  const msgs = [];
+  let cur = null;
+  for (let i = 0; i < lines.length; i++) {
+    let line = lines[i];
+    const t = line.trim();
+    if (isSipStartLine(t)) {
+      if (cur) msgs.push(cur);
+      cur = { start: t, indent: line.slice(0, line.length - line.trimStart().length),
+              headers: [], body: [], state: 'headers', line: i + 1, bodyLen: 0 };
+      continue;
+    }
+    if (!cur || cur.state === 'done') continue;
+    if (cur.indent && line.startsWith(cur.indent)) line = line.slice(cur.indent.length);
+
+    if (cur.state === 'headers') {
+      if (t === '') { txtEnterBody(cur); continue; }
+      if (/^[ \t]/.test(line) && cur.headers.length) { cur.headers.push(line.trimEnd()); continue; }
+      if (TXT_HDR_RE.test(line)) { cur.headers.push(line.trimEnd()); continue; }
+      if (/^v=\d/.test(line)) txtEnterBody(cur);
+      else { cur.state = 'done'; continue; }
+    }
+
+    if (cur.state === 'body') {
+      if (cur.bodyMode === null) {
+        if (t === '') continue;
+        if (/^v=\d/.test(t)) cur.sdp = true;
+        cur.bodyMode = cur.sdp ? 'sdp' : (cur.cl === 0 ? 'none' : (cur.cl > 0 ? 'length' : 'free'));
+      }
+      if (cur.bodyMode === 'none') { cur.state = 'done'; continue; }
+      if (cur.bodyMode === 'sdp') {
+        if (t === '') continue;
+        if (/^[a-z]=/.test(t)) cur.body.push(t); else cur.state = 'done';
+        continue;
+      }
+      cur.body.push(line.trimEnd());
+      if (cur.bodyMode === 'length') {
+        cur.bodyLen += line.length + 2;
+        if (cur.bodyLen >= cur.cl) cur.state = 'done';
+      }
+    }
+  }
+  if (cur) msgs.push(cur);
+  return msgs;
+}
+
+/* ── 2. Derive addresses + direction (text has no network layer) ──────── */
+
+function parseHostPort(s, defPort) {
+  let m = String(s).match(/^\[([^\]]+)\](?::(\d+))?$/);
+  if (m) return { host: m[1], port: m[2] ? +m[2] : defPort };
+  m = String(s).match(/^([^:\s]+)(?::(\d+))?$/);
+  return m ? { host: m[1], port: m[2] ? +m[2] : defPort } : null;
+}
+function uriHostPort(uri) {
+  const m = String(uri).match(/^sips?:(?:[^@;>\s]*@)?(\[[^\]]+\]|[^:;>\s?]+)(?::(\d+))?/i);
+  return m ? parseHostPort(m[1] + (m[2] ? ':' + m[2] : ''), 5060) : null;
+}
+function viaSentBy(via) {
+  const m = String(via).match(/^SIP\/2\.0\/\S+\s+([^;\s,]+)/i);
+  return m ? parseHostPort(m[1], 5060) : null;
+}
+const TXT_FB_UAC = { host: '192.0.2.1', port: 5060 };
+const TXT_FB_UAS = { host: '192.0.2.2', port: 5060 };
+
+function deriveEndpoints(req) {
+  let fb = false;
+  let uac = viaSentBy(req.getViaList()[0] || '');
+  let uas = null;
+  const rt = req.get('Route');
+  if (rt) { const mm = rt.match(/<([^>]+)>/) || rt.match(/^\s*([^;,\s]+)/); if (mm) uas = uriHostPort(mm[1]); }
+  if (!uas) uas = uriHostPort(req.startLine.split(/\s+/)[1] || '');
+  if (!uac) { uac = { ...TXT_FB_UAC }; fb = true; }
+  if (!uas) { uas = { ...TXT_FB_UAS }; fb = true; }
+  if (uac.host === uas.host && uac.port === uas.port) { uac = { host: TXT_FB_UAC.host, port: uac.port }; fb = true; }
+  return { uac, uas, fb };
+}
+
+function textBlocksToEntries(blocks) {
+  let corrected = 0, bodyMissing = 0;
+  const items = blocks.map(b => {
+    const body = b.body.length ? b.body.join('\r\n') + '\r\n' : '';
+    const headers = b.headers.slice();
+    const ci = headers.findIndex(h => /^(?:content-length|l)[ \t]*:/i.test(h));
+    if (ci !== -1) {
+      const colon = headers[ci].indexOf(':');
+      const declared = parseInt(headers[ci].slice(colon + 1), 10);
+      if (declared !== body.length) {
+        if (declared > 0 && !body.length) bodyMissing++; else corrected++;
+        headers[ci] = headers[ci].slice(0, colon + 1) + ' ' + body.length;
+      }
+    }
+    const raw = latin1ToBytes(b.start + '\r\n' + headers.join('\r\n') + '\r\n\r\n' + body);
+    const p = parseSipMessage({ ts: 0, srcIp: '', srcPort: 0, dstIp: '', dstPort: 0, proto: 'UDP', raw });
+    return { raw, p };
+  });
+
+  const groups = new Map();
+  items.forEach((it, i) => {
+    const id = it.p.get('Call-ID') || '';
+    if (!groups.has(id)) groups.set(id, []);
+    groups.get(id).push(i);
+  });
+
+  const tagOf = h => ((h || '').match(/;\s*tag=([^;>\s,]+)/i) || [])[1] || '';
+  const entries = new Array(items.length);
+  let fallbackGroups = 0, uasOriginated = 0;
+  for (const idxs of groups.values()) {
+    const ps = idxs.map(i => items[i].p);
+    const anchor = ps.find(p => !p.isResponse && (p.method === 'INVITE' || p.method === 'REGISTER'))
+                || ps.find(p => !p.isResponse) || null;
+    let ep;
+    if (anchor) ep = deriveEndpoints(anchor);
+    else {
+      const uac = viaSentBy(ps[0].getViaList()[0] || '') || { ...TXT_FB_UAC };
+      ep = { uac, uas: { ...TXT_FB_UAS }, fb: true };
+    }
+    if (ep.fb) fallbackGroups++;
+    const uacTag = tagOf((anchor || ps[0]).get('From'));
+    for (const i of idxs) {
+      const p = items[i].p;
+      const fromTag = tagOf(p.get('From'));
+      const mirrorsUac = !uacTag || !fromTag || fromTag === uacTag;
+      const fromUac = p.isResponse ? !mirrorsUac : mirrorsUac;
+      if (!p.isResponse && !fromUac) uasOriginated++;
+      const s = fromUac ? ep.uac : ep.uas, d = fromUac ? ep.uas : ep.uac;
+      const vt = (p.viaTransport() || 'UDP').toUpperCase();
+      entries[i] = {
+        ts: i * 0.001, srcIp: s.host, srcPort: s.port, dstIp: d.host, dstPort: d.port,
+        proto: /^(TCP|TLS|WS|WSS|SCTP)$/.test(vt) ? 'TCP' : 'UDP', raw: items[i].raw
+      };
+    }
+  }
+  return { entries, parsed: items.map(i => i.p), groupCount: groups.size, fallbackGroups, uasOriginated, corrected, bodyMissing };
+}
+
+function handleSipText(text, filename) {
+  clearError();
+  try {
+    const blocks = splitSipText(text);
+    if (!blocks.length) {
+      showError('No SIP messages found in this text. A message must start with a request line such as "INVITE sip:user@host SIP/2.0" or a status line such as "SIP/2.0 180 Ringing".');
+      return;
+    }
+    const r = textBlocksToEntries(blocks);
+    const diag = [];
+    diag.push(`Plain-text input: ${blocks.length} SIP message(s) in ${r.groupCount} Call-ID group(s). A text file has no network layer, so the UAC address is taken from the topmost Via and the UAS from the Route / Request-URI${r.fallbackGroups ? ' (documentation addresses 192.0.2.x were used where that was missing or ambiguous)' : ''}; message order is file order, and direction is inferred from the From tag (the sender of the first request is the UAC). No timing information is available.`);
+    if (r.uasOriginated) diag.push(`${r.uasOriginated} request(s) carry a From tag different from the first request's — treated as sent by the UAS side (e.g. a callee-initiated BYE).`);
+    if (r.corrected) diag.push(`Content-Length did not match the body found in ${r.corrected} message(s); it was recomputed from the body text.`);
+    if (r.bodyMissing) diag.push(`WARNING: ${r.bodyMissing} message(s) declare a Content-Length > 0 but no body was found after the headers; the body was treated as empty.`);
+
+    if (r.parsed.some(p => p.isResponse)) { ingestEntries(r.entries, diag, filename); return; }
+
+    const iIdx = r.parsed.findIndex(p => p.method === 'INVITE');
+    if (iIdx === -1) {
+      showError(`Found ${blocks.length} SIP request(s) but no INVITE and no responses. Provide a complete flow, or an INVITE to have the responses generated for you.`);
+      return;
+    }
+    if (r.parsed.length > 1) diag.push(`INVITE-only mode uses the first INVITE; ${r.parsed.length - 1} other message(s) in the text were ignored.`);
+    enterAutoMode(r.entries[iIdx], filename, diag);
+  } catch (err) {
+    showError('Could not parse this text: ' + err.message);
+  }
+}
+
+/* ── 3. INVITE-only: auto-generate the responses ──────────────────────── */
+
+const SIP_REASONS = {
+  100: 'Trying', 180: 'Ringing', 181: 'Call Is Being Forwarded', 182: 'Queued', 183: 'Session Progress',
+  200: 'OK',
+  300: 'Multiple Choices', 301: 'Moved Permanently', 302: 'Moved Temporarily', 305: 'Use Proxy', 380: 'Alternative Service',
+  400: 'Bad Request', 401: 'Unauthorized', 402: 'Payment Required', 403: 'Forbidden', 404: 'Not Found',
+  405: 'Method Not Allowed', 406: 'Not Acceptable', 407: 'Proxy Authentication Required', 408: 'Request Timeout',
+  410: 'Gone', 413: 'Request Entity Too Large', 414: 'Request-URI Too Long', 415: 'Unsupported Media Type',
+  416: 'Unsupported URI Scheme', 420: 'Bad Extension', 421: 'Extension Required', 422: 'Session Interval Too Small',
+  423: 'Interval Too Brief', 480: 'Temporarily Unavailable', 481: 'Call/Transaction Does Not Exist',
+  482: 'Loop Detected', 483: 'Too Many Hops', 484: 'Address Incomplete', 485: 'Ambiguous', 486: 'Busy Here',
+  487: 'Request Terminated', 488: 'Not Acceptable Here', 491: 'Request Pending', 493: 'Undecipherable',
+  500: 'Server Internal Error', 501: 'Not Implemented', 502: 'Bad Gateway', 503: 'Service Unavailable',
+  504: 'Server Time-out', 505: 'Version Not Supported', 513: 'Message Too Large', 580: 'Precondition Failure',
+  600: 'Busy Everywhere', 603: 'Decline', 604: 'Does Not Exist Anywhere', 606: 'Not Acceptable'
+};
+const AUTO_FAIL_CODES = Object.keys(SIP_REASONS).map(Number).filter(c => c >= 300);
+
+const NOTE_ACK_2XX = "Auto-generated by pcap2sipp (INVITE-only input): ACK to the 200 OK — fresh branch, To carries the peer tag via [peer_tag_param]. Request-URI is the INVITE's because the UAS Contact is not known.";
+const NOTE_ACK_FAIL = "Auto-generated by pcap2sipp (INVITE-only input): ACK to a non-2xx final response — reuses the INVITE branch/CSeq, To carries the peer tag (RFC 3261 §17.1.1.3).";
+const NOTE_BYE = "Auto-generated by pcap2sipp (INVITE-only input): BYE after the call is answered — fresh branch, CSeq = INVITE CSeq + 1, To carries the peer tag via [peer_tag_param].";
+
+/* Response to any parsed request: mirrors Via / From / To / Call-ID / CSeq. */
+function autoResponseFor(req, code, ts) {
+  const lines = [`SIP/2.0 ${code} ${SIP_REASONS[code] || 'Unknown'}`];
+  for (const v of req.getViaList()) lines.push(`Via: ${v}`);
+  lines.push(`From: ${req.get('From') || ''}`);
+  let to = req.get('To') || '';
+  if (code !== 100 && !/;\s*tag=/i.test(to)) to += ';tag=uas-auto';
+  lines.push(`To: ${to}`);
+  lines.push(`Call-ID: ${req.get('Call-ID') || ''}`);
+  lines.push(`CSeq: ${req.get('CSeq') || ''}`);
+  lines.push('Content-Length: 0');
+  const m = parseSipMessage({
+    ts, srcIp: req.dstIp, srcPort: req.dstPort, dstIp: req.srcIp, dstPort: req.srcPort,
+    proto: req.transport, raw: latin1ToBytes(lines.join('\r\n') + '\r\n\r\n')
+  });
+  m.autoGenerated = true;
+  return m;
+}
+
+function makeAutoAck(inv, finalResp) {
+  const ack = synthesizeAckForInvite(inv, finalResp, inv.srcIp, inv.srcPort, []);
+  ack.autoGenerated = true;
+  ack.autoNote = /^2/.test(finalResp.statusCode) ? NOTE_ACK_2XX : NOTE_ACK_FAIL;
+  return ack;
+}
+
+function makeAutoBye(inv, finalResp, ts) {
+  const uri = inv.startLine.split(/\s+/)[1] || 'sip:user@host';
+  const via = (inv.getViaList()[0] || '').replace(/branch=[^;\s]+/i, 'branch=z9hG4bK-AUTO-BYE');
+  const cseq = parseInt(inv.cseqNum, 10);
+  const lines = [
+    `BYE ${uri} SIP/2.0`, `Via: ${via}`, `From: ${inv.get('From') || ''}`, `To: ${finalResp.get('To') || ''}`,
+    `Call-ID: ${inv.get('Call-ID') || ''}`, `CSeq: ${(Number.isNaN(cseq) ? 1 : cseq) + 1} BYE`,
+    'Max-Forwards: 70', 'Content-Length: 0'
+  ];
+  const m = parseSipMessage({
+    ts, srcIp: inv.srcIp, srcPort: inv.srcPort, dstIp: inv.dstIp, dstPort: inv.dstPort,
+    proto: inv.transport, raw: latin1ToBytes(lines.join('\r\n') + '\r\n\r\n'), synthesized: true
+  });
+  m.autoGenerated = true;
+  m.autoNote = NOTE_BYE;
+  return m;
+}
+
+/* A linear message list that buildScenario() can consume unchanged. */
+function buildAutoFlow(inv, outcome, failCode, withBye, holdMs) {
+  const msgs = [inv];
+  let t = inv.ts;
+  const add = code => { t += 0.001; const r = autoResponseFor(inv, code, t); msgs.push(r); return r; };
+  add(100);
+  let final;
+  if (outcome === 'fail') final = add(failCode);
+  else {
+    if (outcome === '183-200') add(183);
+    else if (outcome === '180-200' || outcome === 'any') add(180);
+    final = add(200);
+  }
+  const ack = makeAutoAck(inv, final);
+  msgs.push(ack);
+  if (final.statusCode === '200' && withBye) {
+    const bye = makeAutoBye(inv, final, ack.ts + holdMs / 1000);
+    msgs.push(bye);
+    msgs.push(autoResponseFor(bye, 200, bye.ts + 0.001));
+  }
+  return msgs;
+}
+
+/* "Any response" — a branching scenario. Reuses renderSend() for every UAC message. */
+function buildAnyResponseScenario(ctx, scenarioName, opts) {
+  transportOverride = (opts.transport || '').toUpperCase();
+  const inv = ctx.invite;
+  const ok = autoResponseFor(inv, 200, inv.ts + 0.003);
+  const bad = autoResponseFor(inv, 486, inv.ts + 0.003);
+  const ack2 = makeAutoAck(inv, ok);
+  const ackF = makeAutoAck(inv, bad);
+  const bye = opts.bye ? makeAutoBye(inv, ok, ack2.ts + opts.holdMs / 1000) : null;
+  const uacMsgs = [inv, ack2, ackF].concat(bye ? [bye] : []);
+
+  const branchMap = new Map();
+  let bc = 0;
+  for (const m of uacMsgs) { const b = m.branch(); if (b && !branchMap.has(b)) { bc++; branchMap.set(b, `z9hG4bK-[call_number]-${bc}`); } }
+  const fromTagMap = new Map();
+  for (const m of uacMsgs) {
+    for (const part of (m.get('From') || '').split(';')) {
+      const t = part.trim();
+      if (t.toLowerCase().startsWith('tag=')) {
+        const orig = t.split('=').slice(1).join('=').trim();
+        if (!fromTagMap.has(orig)) fromTagMap.set(orig, `${orig}-[call_number]`);
+      }
+    }
+  }
+  const send = (m, is2xx, useRoutes) => renderSend(m, branchMap, fromTagMap, !!useRoutes, new Map([[cseqKeyOf(inv), is2xx]]), false).text;
+
+  const blocks = [];
+  blocks.push(send(inv, false, false));
+  blocks.push('  <!-- Provisional responses: each optional, accepted in any combination -->\n' +
+    [100, 180, 181, 182, 183].map(c => `  <recv response="${c}" optional="true"/>`).join('\n'));
+  blocks.push('  <!-- Any 3xx / 4xx / 5xx / 6xx final response: jump to label 1 (ACK-to-non-2xx) -->\n' +
+    AUTO_FAIL_CODES.map(c => `  <recv response="${c}" optional="true" next="1"/>`).join('\n'));
+  blocks.push('  <!-- 200 OK: mandatory recv with rrs="true" so SIPp records any Record-Route set for ACK/BYE -->\n  <recv response="200" rrs="true"/>');
+  let ack2Text = send(ack2, true, true);
+  if (!bye) ack2Text = ack2Text.replace(/<send([^>]*)>/, '<send$1 next="2">');
+  blocks.push(ack2Text);
+  if (bye) {
+    if (opts.holdMs >= 5) blocks.push(`  <pause milliseconds="${opts.holdMs}"/>`);
+    blocks.push(send(bye, true, true));
+    blocks.push('  <recv response="200" next="2"/>');
+  }
+  blocks.push('  <!-- Label 1: rejected call (ACK-to-non-2xx) -->\n  <label id="1"/>');
+  blocks.push(send(ackF, false, false));
+  blocks.push('  <!-- Label 2: done -->\n  <label id="2"/>');
+
+  return `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE scenario SYSTEM "sipp.dtd">\n\n<!-- Auto-generated by pcap2sipp (web) — INVITE-only input; the responses are not from a capture. Accepts optional 100/18x, then either 200 OK (ACK${bye ? ', BYE' : ''}) or any 3xx-6xx (ACK). -->\n<scenario name="${xmlEscapeAttr(scenarioName)}">\n\n${blocks.join('\n\n')}\n\n</scenario>\n`;
+}
+
+/* ── 4. INVITE-only UI state ──────────────────────────────────────────── */
+
+let autoCtx = null;   // { invite, filename, seed } while in INVITE-only mode
+
+const optionsCell = document.getElementById('optionsCell');
+const autoField = document.getElementById('autoField');
+const autoOutcomeSelect = document.getElementById('autoOutcome');
+const autoFailSelect = document.getElementById('autoFailCode');
+const autoByeInput = document.getElementById('autoBye');
+const autoHoldInput = document.getElementById('autoHold');
+const newPasteBtn = document.getElementById('newPasteBtn');
+const pasteToggleBtn = document.getElementById('pasteToggleBtn');
+const pastePanel = document.getElementById('pastePanel');
+const pasteInput = document.getElementById('pasteInput');
+const pasteGoBtn = document.getElementById('pasteGoBtn');
+
+autoFailSelect.innerHTML = AUTO_FAIL_CODES.map(c => `<option value="${c}"${c === 486 ? ' selected' : ''}>${c} ${escapeHtml(SIP_REASONS[c])}</option>`).join('');
+
+function resetAutoMode() {
+  autoCtx = null;
+  autoField.classList.add('hidden');
+  optionsCell.classList.remove('hidden');
+}
+function autoHoldMs() {
+  const v = parseInt(autoHoldInput.value, 10);
+  return Number.isNaN(v) ? 1000 : Math.max(0, Math.min(v, 60000));
+}
+
+function enterAutoMode(entry, filename, seedDiag) {
+  clearError();
+  const invite = parseSipMessage(entry);
+  autoCtx = { invite, filename, seed: seedDiag.slice() };
+  currentParsed = [invite];
+  currentCallAll = [invite];
+  currentCallId = invite.get('Call-ID');
+  callIdField.classList.add('hidden');
+  flowField.classList.add('hidden');
+  optionsCell.classList.add('hidden');
+  autoField.classList.remove('hidden');
+  const base = (filename || 'invite').replace(/\.(pcap|pcapng|txt|log|sip)$/i, '');
+  scenarioNameInput.value = `Auto-generated call ${base}`;
+  workspace.classList.add('active');
+  statsBar.classList.add('active');
+  callBar.classList.add('active');
+  dropzoneWrap.classList.add('hidden');
+  newFileBtn.classList.remove('hidden');
+  newPasteBtn.classList.remove('hidden');
+  applyAuto();
+}
+
+function applyAuto() {
+  if (!autoCtx) return;
+  const outcome = autoOutcomeSelect.value;
+  const failCode = parseInt(autoFailSelect.value, 10);
+  const withBye = autoByeInput.checked;
+  const hold = autoHoldMs();
+  autoFailSelect.classList.toggle('hidden', outcome !== 'fail');
+  autoHoldInput.disabled = !withBye;
+
+  const inv = autoCtx.invite;
+  currentCallMsgs = buildAutoFlow(inv, outcome, failCode, withBye, hold);
+
+  const notes = autoCtx.seed.slice();
+  const tail = withBye ? `, then BYE after ${hold} ms` : '';
+  if (outcome === 'any') {
+    notes.push(`INVITE-only input: no responses were supplied, so none come from a capture. The scenario accepts whatever the UAS sends — optional 100 / 180 / 181 / 182 / 183, then either 200 OK (→ ACK${tail}) or any of ${AUTO_FAIL_CODES.length} 3xx–6xx codes (→ ACK-to-non-2xx, call ends). The ladder shows the success path (100 → 180 → 200); auto-generated messages are dashed.`);
+  } else if (outcome === 'fail') {
+    notes.push(`INVITE-only input: generated flow 100 Trying → ${failCode} ${SIP_REASONS[failCode]} → ACK. Auto-generated messages are dashed in the ladder.`);
+  } else {
+    const prov = outcome === '183-200' ? '183 Session Progress' : outcome === '180-200' ? '180 Ringing' : null;
+    notes.push(`INVITE-only input: generated flow 100 Trying${prov ? ' → ' + prov : ''} → 200 OK → ACK${tail}. Auto-generated messages are dashed in the ladder.`);
+  }
+  if (outcome === 'fail' && (failCode === 401 || failCode === 407)) {
+    notes.push(`${failCode} is a challenge: this scenario ends with the ACK. Resending the INVITE with credentials is not generated.`);
+  }
+  if (outcome === 'any') {
+    notes.push('401 / 407 challenges are treated like any other failure: the scenario ACKs them and ends. Resending the INVITE with credentials is not generated.');
+  }
+  if (outcome !== 'any') notes.push('This is a strict flow: 100 Trying is optional, but any other response than the ones listed aborts the SIPp call. If you do not know what the UAS will send, choose "Any response (branching)".');
+  notes.push("ACK and BYE reuse the INVITE's Request-URI (the UAS's Contact is unknown), and no Record-Route is assumed, so no [routes] is emitted. If your target record-routes, load a real capture of the call instead.");
+  notes.push('Preserve timing and Synthesize PRACK do not apply to INVITE-only input and are hidden.');
+  if (/100rel/i.test((inv.get('Supported') || '') + ' ' + (inv.get('Require') || ''))) {
+    notes.push('WARNING: the INVITE offers 100rel. If the UAS answers with reliable provisionals (Require: 100rel) it will expect a PRACK, which is not generated here.');
+  }
+  currentBaseDiag = notes;
+  regenerate();
+}
+
+/* The one place regenerate() asks for XML: capture path is exactly as before. */
+function generateXml(diagnostics) {
+  const transport = getTransportOverride();
+  if (autoCtx && autoOutcomeSelect.value === 'any') {
+    return buildAnyResponseScenario(autoCtx, scenarioNameInput.value || 'Auto-generated call',
+      { transport, bye: autoByeInput.checked, holdMs: autoHoldMs() });
+  }
+  const opts = autoCtx
+    ? { preserveTiming: true, synthesizePrack: false, transport }
+    : { preserveTiming: preserveTimingInput.checked, synthesizePrack: synthesizePrackInput.checked, transport };
+  return buildScenario(currentCallMsgs, scenarioNameInput.value || 'Reproduced call', diagnostics, opts);
+}
+
+autoOutcomeSelect.addEventListener('change', applyAuto);
+autoFailSelect.addEventListener('change', applyAuto);
+autoByeInput.addEventListener('change', applyAuto);
+let autoHoldTimer;
+autoHoldInput.addEventListener('input', () => { clearTimeout(autoHoldTimer); autoHoldTimer = setTimeout(applyAuto, 250); });
+
+/* ── 5. Paste box ─────────────────────────────────────────────────────── */
+
+pasteToggleBtn.addEventListener('click', () => {
+  pastePanel.classList.toggle('hidden');
+  if (!pastePanel.classList.contains('hidden')) pasteInput.focus();
+});
+pasteGoBtn.addEventListener('click', () => {
+  const t = pasteInput.value;
+  if (!t.trim()) { showError('Paste some SIP text first.', true); return; }
+  handleSipText(bytesToLatin1(new TextEncoder().encode(t)), 'pasted SIP');
+});
+newPasteBtn.addEventListener('click', () => {
+  workspace.classList.remove('active');
+  statsBar.classList.remove('active');
+  callBar.classList.remove('active');
+  dropzoneWrap.classList.remove('hidden');
+  newFileBtn.classList.add('hidden');
+  newPasteBtn.classList.add('hidden');
+  pastePanel.classList.remove('hidden');
+  pasteInput.focus();
+});
+</script>
+
+</body>
+</html>
